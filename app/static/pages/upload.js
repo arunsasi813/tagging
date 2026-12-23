@@ -1,0 +1,134 @@
+import { amount, api, busy, count, errorNote, fill, h, head, lines, loadMeta, meta, month, note, select, state, table } from "../ui.js";
+
+const NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+export async function render(root) {
+  const { periods } = await api("periods");
+  const existing = (file) => periods.find((p) => p.period === state.uploadPeriod)?.files[file];
+  const today = new Date();
+  if (!state.uploadPeriod) state.uploadPeriod = today.toISOString().slice(0, 7);
+  const cards = Object.keys(meta.datasets).map((file) => new Card(file, existing, (period) => { state.uploadPeriod = period; drawPeriod(); }));
+  const picker = h("div", { class: "row" });
+
+  function drawPeriod() {
+    const [y, m] = state.uploadPeriod.split("-");
+    const years = []; for (let i = Math.min(+y, today.getFullYear() - 5); i <= today.getFullYear() + 1; i++) years.push([String(i), i]);
+    const set = (year, mon) => { state.uploadPeriod = `${year}-${mon}`; drawPeriod(); };
+    fill(picker, h("strong", {}, "Period"),
+      select(NAMES.map((n, i) => [String(i + 1).padStart(2, "0"), n]), m, { "aria-label": "Month", onchange: (e) => set(y, e.target.value) }),
+      select(years, y, { "aria-label": "Year", onchange: (e) => set(e.target.value, m) }));
+    cards.forEach((c) => c.draw());
+  }
+  drawPeriod();
+  fill(root, head("Upload files", "Each file is checked before anything is saved. The rules are applied as it comes in.", picker),
+    h("div", { class: "two" }, cards.map((c) => c.el)));
+}
+
+class Card {
+  constructor(file, existing, setPeriod) {
+    Object.assign(this, { file, existing, setPeriod, name: meta.datasets[file], step: "choose", el: h("section", { class: "panel stack", "data-file": file }) });
+  }
+
+  draw() {
+    const body = { choose: () => this.choose(), checking: () => h("p", { class: "empty" }, `Checking ${this.filename}…`), checked: () => this.checked(), done: () => this.done() }[this.step]();
+    fill(this.el, h("div", { class: "row spread" }, h("span", { class: "file-name" }, this.name),
+      this.step === "checked" && h("button", { class: "link", onclick: () => this.restart() }, "Choose another file")), body);
+  }
+
+  restart() { this.step = "choose"; this.error = null; this.draw(); }
+
+  choose() {
+    const input = h("input", { type: "file", accept: ".xlsx,.xlsm", onchange: () => input.files[0] && this.send(input.files[0]) });
+    const drop = h("label", { class: "drop",
+      ondragover: (e) => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"),
+      ondrop: (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) this.send(e.dataTransfer.files[0]); } },
+    input, h("b", {}, `Choose the ${this.name} file`), h("span", { class: "muted" }, "or drop it here (.xlsx)"));
+    const now = this.existing(this.file);
+    return [this.error && errorNote(this.error), drop,
+      now && h("p", { class: "muted small" }, `${month(state.uploadPeriod)} already has ${lines(now.lines)} from ${now.filename}. A new file will replace it.`)];
+  }
+
+  async send(file) {
+    this.step = "checking"; this.filename = file.name; this.draw();
+    try { this.accept(await api("uploads", { form: { dataset: this.file, file } })); }
+    catch (e) { this.error = e; this.step = "choose"; }
+    this.draw();
+  }
+
+  accept(result) {
+    this.result = result; this.step = "checked"; this.error = null;
+    this.toAdd = new Set(result.nominals.new.map((n) => n.nominal));
+    this.skipBlank = true;
+  }
+
+  checked() {
+    const r = this.result, blank = r.blank_nominal, skip = blank.lines > 0 && this.skipBlank;
+    const importing = r.line_count - (skip ? blank.lines : 0), now = this.existing(this.file), main = r.months[0];
+    const facts = h("dl", { class: "facts" }, [
+      ["File", r.filename], ["Sheet", `${r.sheet}, header on row ${r.header_row}`],
+      ["Lines", count(importing)], ["Accounted value", amount(r.value - (skip ? blank.value : 0))],
+      ["Dated", r.months.map((m) => `${month(m.period)} (${count(m.lines)})`).join(", ") || "No GL dates"],
+    ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
+    if (r.blockers.length) {
+      return [facts, note("bad", h("h3", {}, "This file can't be imported yet"), h("ul", {}, r.blockers.map((b) => h("li", {}, b)))),
+        h("div", {}, h("button", { onclick: (e) => busy(e.currentTarget, "Checking…", async () => {
+          this.accept(await api(`uploads/${r.token}/check?dataset=${this.file}`, { method: "POST" })); this.draw(); }) }, "Check again"))];
+    }
+    return [facts,
+      main && main.period !== state.uploadPeriod && note("warn", h("p", {}, `Most lines are dated ${month(main.period)}, but the period above is ${month(state.uploadPeriod)}. `),
+        h("button", { class: "link", onclick: () => this.setPeriod(main.period) }, `Use ${month(main.period)}`)),
+      r.missing.length > 0 && note("warn", `Not in the file, so left blank: ${r.missing.join(", ")}.`),
+      r.extra.length > 0 && note("warn", `Not on your column list, so not saved: ${r.extra.join(", ")}. Add them in Settings to keep them.`),
+      r.duplicates.length > 0 && note("warn", `More than one column is called ${r.duplicates.join(", ")}. The first one is used.`),
+      r.tags_in_file.length > 0 && note("", `The file already has ${r.tags_in_file.join(", ")}. Those tags are kept, and the rules fill in the rest. Test run shows where the rules disagree.`),
+      blank.lines > 0 && h("label", { class: "check note warn" },
+        h("input", { type: "checkbox", checked: this.skipBlank, onchange: (e) => { this.skipBlank = e.target.checked; this.draw(); } }),
+        h("span", {}, `Leave out ${lines(blank.lines)} with no nominal, usually a total row (row ${blank.rows.join(", ")}${blank.lines > blank.rows.length ? "…" : ""}, accounted value ${amount(blank.value)})`)),
+      r.nominals.new.length > 0 && this.newNominals(r.nominals.new),
+      now && note("warn", `${month(state.uploadPeriod)} already has ${lines(now.lines)} of ${this.name}. Importing replaces them. Tags made by hand stay on lines that are exactly the same.`),
+      this.error && errorNote(this.error),
+      h("div", {}, h("button", { class: "primary", onclick: (e) => this.save(e.currentTarget, Boolean(now)) },
+        `${now ? "Replace with" : "Import"} ${lines(importing)} ${now ? "for" : "into"} ${month(state.uploadPeriod)}`))];
+  }
+
+  newNominals(found) {
+    const all = found.every((n) => this.toAdd.has(n.nominal));
+    const tick = (n, on) => (on ? this.toAdd.add(n) : this.toAdd.delete(n));
+    return h("div", { class: "stack tight" },
+      h("h3", {}, `${found.length} new ${found.length === 1 ? "nominal" : "nominals"}`),
+      h("p", { class: "small muted" }, `Tick the ones that belong on the ${this.name} list. The others come in this time only, and you will be asked again next time.`),
+      table([
+        { name: "", head: h("input", { type: "checkbox", "aria-label": "Tick all", checked: all, onchange: (e) => { found.forEach((n) => tick(n.nominal, e.target.checked)); this.draw(); } }),
+          cell: (n) => h("input", { type: "checkbox", "aria-label": `Add ${n.nominal} to the ${this.name} list`, checked: this.toAdd.has(n.nominal), onchange: (e) => { tick(n.nominal, e.target.checked); this.draw(); } }) },
+        { name: "Nominal", cell: (n) => n.nominal }, { name: "First description", cell: (n) => n.description || "" },
+        { name: "Lines", dtype: "count", cell: (n) => count(n.lines) }, { name: "Accounted value", dtype: "number", cell: (n) => amount(n.value) },
+      ], found, { cls: "short" }));
+  }
+
+  save(button, replace) {
+    const period = state.uploadPeriod;
+    return busy(button, "Importing…", async () => {
+      const nominals = this.result.nominals.new.map((n) => n.nominal);
+      try {
+        this.saved = await api(`uploads/${this.result.token}/commit`, { body: {
+          dataset: this.file, period, replace, skip_blank_nominal: this.skipBlank,
+          add_nominals: nominals.filter((n) => this.toAdd.has(n)), one_off_nominals: nominals.filter((n) => !this.toAdd.has(n)) } });
+        this.saved.period = period; this.step = "done";
+        await loadMeta();
+      } catch (e) { this.error = e; }
+      this.draw();
+    });
+  }
+
+  done() {
+    const s = this.saved, left = s.lines - s.status.Tagged;
+    const open = (page) => () => { state.file = this.file; state.period = s.period; location.hash = `#/${page}`; };
+    return [note("good", h("h3", {}, `${lines(s.lines)} saved for ${month(s.period)}`)),
+      h("dl", { class: "facts" }, [...Object.entries(s.tagged_by).map(([k, n]) => [`Tagged by ${k}`, count(n)]), ["Still to tag", count(left)],
+        ...(s.left_out ? [["Left out, no nominal", count(s.left_out)]] : []),
+        ...(s.carried || s.not_carried ? [["Hand-made tags carried over", count(s.carried)], ["Hand-made tags on lines no longer in the file", count(s.not_carried)]] : []),
+      ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+      h("div", { class: "row" }, h("button", { class: "primary", onclick: open("lines") }, left ? `Tag ${lines(left)}` : "View lines"),
+        h("button", { class: "link", onclick: () => this.restart() }, "Upload again"))];
+  }
+}
