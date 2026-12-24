@@ -109,7 +109,7 @@ def import_workbook(con, path, dataset, kind, replace):
     missing = [heading(c) for c in cols if c["col"] not in table.index]
     missing += [t["name"] for t in tags if t["key"] not in table.index]
     if missing:
-        raise UserError("The sheet is missing these columns: " + ", ".join(missing) + ". Download the template again and copy your lines in.")
+        raise UserError("The sheet is missing these columns: " + ", ".join(missing) + ". Save the template again and copy your lines in.")
 
     seen, problems, incoming = {}, [], []
     for row_no, cells in table.rows:

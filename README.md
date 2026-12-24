@@ -1,16 +1,18 @@
 # Month-end tagging
 
-Upload the monthly **Flown** and **BS** files, let two rule tables tag the lines, tag the rest by hand, and download the tagged files and reports for any month.
+Upload the monthly **Flown** and **BS** files, let two rule tables tag the lines, tag the rest by hand, and save the tagged files and reports to Excel for any month.
 
-It runs on your own computer and opens in the browser. There is no sign-in, and other computers cannot reach it.
+It is a Python program with its own window. The screens are HTML pages inside the app, and they talk to Python directly, so there is no browser, website or sign-in involved.
 
 ## Start it
 
-1. Install [Python 3.10 or newer](https://www.python.org/downloads/). On Windows, tick **Add python.exe to PATH**.
+1. Install [Python 3.11 or newer](https://www.python.org/downloads/). On Windows, tick **Add python.exe to PATH**.
 2. Download this repository and unzip it.
 3. Windows: double-click `start.bat`. Mac or Linux: run `./start.sh`.
 
-The first start needs the internet to install a few packages. After that it opens at <http://localhost:8420>. Close its window to stop it.
+The first start needs the internet to install a few packages, so it takes a little longer. A small black start-up window stays open behind the app; it closes by itself when you close the app.
+
+On Windows the window uses Microsoft Edge WebView2, which Windows 11 and up-to-date Windows 10 already have. If it is missing, the app says so and tells you what to install.
 
 To try it with made-up data, run this once and use the files it puts in `sample`:
 
@@ -27,7 +29,7 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 | 1 | Upload files | Pick the period and both files. Each is checked first; new nominals are listed so you can add them to the list. |
 | 2 | Tag lines | The rules have run. Select what is left and tag it. A line can also be turned into a rule. |
 | 3 | Test run | After changing rules, see what they would change in a month. It is view only. **Rerun** applies the rules to the whole period. |
-| 4 | Periods, Reports | Download the tagged file (upload columns plus the tag columns) or any report. |
+| 4 | Periods, Reports | Save the tagged file (upload columns plus the tag columns) or any report. |
 
 ## How it decides
 
@@ -49,7 +51,7 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 ## Where the data is
 
-Everything is in the `data` folder, which is not part of the repository. **Copy the whole folder to back it up.**
+Everything is in the `data` folder, which is not part of the repository. **To back it up, close the app and copy the whole folder.**
 
 ```
 data/
@@ -58,6 +60,7 @@ data/
     Flown_2026-11_tagged.xlsx        rewritten shortly after its tags change
     BS_2026-11_tagged.xlsx
     originals/                       every file exactly as it was uploaded
+  ui.json                            what was last on screen
 ```
 
 To keep it somewhere else, set `TAGGING_DATA_DIR` before starting. On Windows, add a line like this near the top of `start.bat`:
@@ -66,14 +69,17 @@ To keep it somewhere else, set `TAGGING_DATA_DIR` before starting. On Windows, a
 set TAGGING_DATA_DIR=D:\Finance\Tagging data
 ```
 
-`TAGGING_PORT` changes the port. Let only one person run the app on a data folder at a time.
+The app opens once per data folder. If it says it is already open, close the other window first.
 
 ## For developers
 
-FastAPI and SQLite behind plain JavaScript pages; there is no build step.
+[pywebview](https://pywebview.flowrl.com) shows the pages in `app/static` in a native window and gives them a bridge to Python. There is no build step.
+
+A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api.call` to `Bridge.call` in `app/bridge.py`, which runs the function of that name in `app/actions.py`. To add something, write a function there with `@action` and call it by name.
 
 | File | Holds |
 | --- | --- |
+| `app/__main__.py`, `app/bridge.py`, `app/actions.py` | The window, the bridge, and everything the pages can ask for |
 | `app/defaults.py` | Columns, tag columns, rule tables and reports a new data folder starts with |
 | `app/rules.py`, `app/tagging.py` | Matching, test run, rerun and tagging by hand |
 | `app/uploads.py`, `app/workbook.py`, `app/values.py` | Checking and importing files, reading and writing Excel, data types |

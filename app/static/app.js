@@ -22,5 +22,7 @@ async function open() {
     if (mine === visit) fill(main, errorNote(e));
   }
 }
+// A file dropped next to the upload box would otherwise replace the whole window.
+for (const type of ["dragover", "drop"]) addEventListener(type, (e) => e.preventDefault());
 addEventListener("hashchange", () => { document.querySelectorAll("dialog").forEach((d) => d.remove()); scrollTo(0, 0); open(); });
 open();

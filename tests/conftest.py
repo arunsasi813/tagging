@@ -1,22 +1,16 @@
+import base64
 import io
+import json
 
+import openpyxl
 import pytest
 import xlsxwriter
-from fastapi.testclient import TestClient
 
-from app import saver
+from app import db
+from app.bridge import Bridge
 from app.defaults import UPLOAD_COLUMNS
 
 HEADERS = [name for name, _, _ in UPLOAD_COLUMNS]
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("TAGGING_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(saver, "QUIET_SECONDS", 10_000)  # tests ask for the saved file themselves
-    from app.main import app
-    with TestClient(app, base_url="http://localhost") as c:
-        yield c
 
 
 def sheet(rows, name="ReportOutput"):
@@ -40,39 +34,59 @@ def gl(lines, headers=HEADERS, extra=(), **kw):
 
 
 class App:
-    def __init__(self, client):
-        self.c = client
+    """Uses the app the way the pages do: through the bridge, with plain JSON both ways."""
 
-    def ok(self, method, url, **kw):
-        r = self.c.request(method, url, **kw)
-        assert r.status_code == 200, r.text
-        return r.json()
+    def __init__(self, folder):
+        self.folder = folder
+        self.save_as = lambda name: folder / name  # stands in for the Save as window
+        self.bridge = Bridge(lambda name: self.save_as(name))
 
-    def fails(self, method, url, **kw):
-        r = self.c.request(method, url, **kw)
-        assert r.status_code == 400, r.text
-        return r.json()["error"] + " " + " ".join(r.json()["details"])
+    def call(self, action, **arguments):
+        return json.loads(json.dumps(self.bridge.call(action, json.loads(json.dumps(arguments)))))
+
+    def ok(self, action, **arguments):
+        answer = self.call(action, **arguments)
+        assert "error" not in answer, answer
+        return answer["result"]
+
+    def fails(self, action, **arguments):
+        answer = self.call(action, **arguments)
+        assert "error" in answer, answer
+        assert "Something went wrong" not in answer["error"]
+        return " ".join([answer["error"], *answer["details"]])
+
+    def send(self, content, name="gl.xlsx", piece=5000):
+        token = None
+        for at in range(0, len(content), piece):
+            token = self.ok("receive", name=name, data=base64.b64encode(content[at:at + piece]).decode(), token=token)
+        return token
 
     def check(self, dataset, content):
-        return self.ok("POST", "/api/uploads", data={"dataset": dataset}, files={"file": ("gl.xlsx", content)})
+        return self.ok("check_upload", token=self.send(content), dataset=dataset)
 
     def load(self, dataset, content, period="2026-11", **options):
         checked = self.check(dataset, content)
         new = [n["nominal"] for n in checked["nominals"]["new"]]
-        body = {"dataset": dataset, "period": period, "add_nominals": new, "skip_blank_nominal": True} | options
-        return self.ok("POST", f"/api/uploads/{checked['token']}/commit", json=body)
+        return self.ok("commit_upload", token=checked["token"], **{
+            "dataset": dataset, "period": period, "add_nominals": new, "skip_blank_nominal": True} | options)
 
     def rule(self, dataset, kind, match, tags):
-        return self.ok("POST", f"/api/rules/{dataset}/{kind}", json={"match": match, "tags": tags})["id"]
+        return self.ok("save_rule", dataset=dataset, kind=kind, match=match, tags=tags)
 
     def lines(self, dataset="flown", period="2026-11", **query):
-        return self.ok("POST", "/api/lines", json={"dataset": dataset, "period": period, **query})
+        return self.ok("lines", dataset=dataset, period=period, **query)
 
     def tags(self, dataset="flown", *keys, period="2026-11"):
         keys = keys or ("t_tag",)
         return [tuple(r[k] for k in keys) if len(keys) > 1 else r[keys[0]] for r in self.lines(dataset, period)["rows"]]
 
+    def saved(self, action, **arguments):
+        """Save a file and open it: returns its first sheet."""
+        return openpyxl.load_workbook(self.ok(action, **arguments)).worksheets[0]
+
 
 @pytest.fixture
-def app(client):
-    return App(client)
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("TAGGING_DATA_DIR", str(tmp_path / "data"))
+    db.init()
+    return App(tmp_path)

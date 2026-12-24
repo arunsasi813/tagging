@@ -1,4 +1,4 @@
-import { amount, api, busy, count, errorNote, fill, h, head, lines, loadMeta, meta, month, note, select, state, table } from "../ui.js";
+import { amount, api, busy, count, errorNote, fill, h, head, lines, loadMeta, meta, month, note, select, sendFile, state, table } from "../ui.js";
 
 const NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -50,7 +50,7 @@ class Card {
 
   async send(file) {
     this.step = "checking"; this.filename = file.name; this.draw();
-    try { this.accept(await api("uploads", { form: { dataset: this.file, file } })); }
+    try { this.accept(await api("check_upload", { token: await sendFile(file), dataset: this.file })); }
     catch (e) { this.error = e; this.step = "choose"; }
     this.draw();
   }
@@ -72,7 +72,7 @@ class Card {
     if (r.blockers.length) {
       return [facts, note("bad", h("h3", {}, "This file can't be imported yet"), h("ul", {}, r.blockers.map((b) => h("li", {}, b)))),
         h("div", {}, h("button", { onclick: (e) => busy(e.currentTarget, "Checking…", async () => {
-          this.accept(await api(`uploads/${r.token}/check?dataset=${this.file}`, { method: "POST" })); this.draw(); }) }, "Check again"))];
+          this.accept(await api("check_upload", { token: r.token, dataset: this.file })); this.draw(); }) }, "Check again"))];
     }
     return [facts,
       main && main.period !== state.uploadPeriod && note("warn", h("p", {}, `Most lines are dated ${month(main.period)}, but the period above is ${month(state.uploadPeriod)}. `),
@@ -110,9 +110,9 @@ class Card {
     return busy(button, "Importing…", async () => {
       const nominals = this.result.nominals.new.map((n) => n.nominal);
       try {
-        this.saved = await api(`uploads/${this.result.token}/commit`, { body: {
-          dataset: this.file, period, replace, skip_blank_nominal: this.skipBlank,
-          add_nominals: nominals.filter((n) => this.toAdd.has(n)), one_off_nominals: nominals.filter((n) => !this.toAdd.has(n)) } });
+        this.saved = await api("commit_upload", {
+          token: this.result.token, dataset: this.file, period, replace, skip_blank_nominal: this.skipBlank,
+          add_nominals: nominals.filter((n) => this.toAdd.has(n)), one_off_nominals: nominals.filter((n) => !this.toAdd.has(n)) });
         this.saved.period = period; this.step = "done";
         await loadMeta();
       } catch (e) { this.error = e; }

@@ -1,11 +1,11 @@
-import { amount, api, confirm, count, downloadButton, fill, h, head, lines, loadMeta, meta, month, note, state, toast, when } from "../ui.js";
+import { amount, api, confirm, count, fill, h, head, lines, loadMeta, meta, month, note, saveButton, state, toast, when } from "../ui.js";
 
 const go = (page, file, period) => () => { state.file = file; state.period = period; location.hash = `#/${page}`; };
 
 export async function render(root) {
   const { periods, activity } = await api("periods");
   fill(root,
-    head("Periods", "Every month that has been uploaded. The full data stays in the data folder, so any month can be downloaded at any time.",
+    head("Periods", "Every month that has been uploaded. The full data stays in the data folder, so any month can be saved to Excel at any time.",
       h("a", { class: "button primary", href: "#/upload" }, "Upload files")),
     periods.length
       ? periods.map(({ period, files }) => h("section", { class: "panel period" }, h("h2", {}, month(period)),
@@ -32,9 +32,9 @@ function uploaded(root, period, file, f) {
     f.problem && note("warn", f.problem),
     h("div", { class: "row" },
       h("button", { class: f.to_tag ? "primary" : "", onclick: go("lines", file, period) }, f.to_tag ? "Tag lines" : "View lines"),
-      downloadButton("Tagged file", `periods/${period}/${file}/tagged`),
-      downloadButton("Original", `periods/${period}/${file}/original`, { class: "link" }),
+      saveButton("Save tagged file", "save_tagged", { period, dataset: file }),
+      saveButton("Original", "save_original", { period, dataset: file }, { class: "link" }),
       h("button", { class: "link danger", onclick: () => confirm(`Remove ${meta.datasets[file]} for ${month(period)}?`,
         `Its ${lines(f.lines)} will no longer count in reports. The original file and the last tagged copy stay in the data folder.`,
-        "Remove file", async () => { await api(`periods/${period}/${file}`, { method: "DELETE" }); await loadMeta(); toast("File removed."); render(root); }, true) }, "Remove")));
+        "Remove file", async () => { await api("remove_file", { period, dataset: file }); await loadMeta(); toast("File removed."); render(root); }, true) }, "Remove")));
 }

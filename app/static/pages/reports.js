@@ -1,10 +1,10 @@
-import { api, busy, choice, confirm, count, downloadButton, errorNote, fieldsOf, filterEditor, fill, h, head, isNumber, meta, month, noPeriods, note, select, show, state, table, tagsOf, toast } from "../ui.js";
+import { api, busy, choice, confirm, count, errorNote, fieldsOf, filterEditor, fill, h, head, isNumber, meta, month, noPeriods, note, saveButton, select, show, state, table, tagsOf, toast } from "../ui.js";
 
 const VALUE = "c_accounted_value_sum";
 const blank = () => ({ dataset: state.file || "flown", type: "summary", rows: [tagsOf(state.file || "flown")[0].key], column: null, values: [{ col: VALUE, agg: "sum" }], columns: ["c_nominal", "c_description", VALUE], filters: [], totals: true, decimals: 2 });
 
 export async function render(root) {
-  const reports = await api("reports");
+  const reports = await api("get_reports");
   const periods = [...new Set(meta.periods.map((p) => p.period))].sort();
   if (!periods.length) return fill(root, head("Reports"), noPeriods());
   if (!periods.includes(state.reportFrom)) state.reportFrom = periods[0];
@@ -28,9 +28,9 @@ export async function render(root) {
         h("div", { class: "row" }, h("button", { onclick: () => editor(report) }, "Edit report"),
           h("button", { onclick: () => editor({ name: `${report.name} copy`, definition: report.definition }) }, "Duplicate"),
           h("button", { class: "danger", onclick: () => confirm(`Delete ${report.name}?`, "Only the report set-up is deleted. The data stays.", "Delete report",
-            async () => { await api(`reports/${report.id}`, { method: "DELETE" }); state.report = null; render(root); }, true) }, "Delete"))),
+            async () => { await api("delete_report", { report_id: report.id }); state.report = null; render(root); }, true) }, "Delete"))),
       h("div", { class: "row spread" }, h("div", { class: "row" }, pick("reportFrom", "From"), pick("reportTo", "to")),
-        downloadButton("Download Excel", () => `reports/${report.id}/download?period_from=${state.reportFrom}&period_to=${state.reportTo}`, { class: "primary" })),
+        saveButton("Save to Excel", "save_report_workbook", () => ({ report_id: report.id, period_from: state.reportFrom, period_to: state.reportTo }), { class: "primary" })),
       result);
     load();
   }
@@ -66,7 +66,7 @@ export async function render(root) {
           h("label", { class: "row" }, "Decimals", select([["2", "2"], ["0", "None"]], String(d.decimals), { onchange: (e) => { d.decimals = +e.target.value; } }))),
         h("div", { class: "row" },
           h("button", { class: "primary", onclick: (e) => busy(e.currentTarget, "Saving…", async () => {
-            const { id } = await api(report.id ? `reports/${report.id}` : "reports", { method: report.id ? "PUT" : "POST", body: { name: name.value, definition: d } });
+            const id = await api("save_report", { name: name.value, definition: d, report_id: report.id ?? null });
             state.report = id; toast("Report saved."); await render(root);
           }) }, "Save report"),
           h("button", { onclick: () => run(d, preview) }, "Preview"), h("button", { class: "link", onclick: () => open(report.id ? report : reports[0]) }, "Cancel")));
@@ -85,12 +85,12 @@ async function run(definition, into) {
   const mine = ++asked;
   fill(into, h("p", { class: "muted" }, "Working…"));
   let r;
-  try { r = await api("reports/run", { body: { definition, period_from: state.reportFrom, period_to: state.reportTo } }); }
+  try { r = await api("run_report", { definition, period_from: state.reportFrom, period_to: state.reportTo }); }
   catch (e) { if (mine === asked) fill(into, errorNote(e)); return; }
   if (mine !== asked) return;
   const tags = new Set(tagsOf(definition.dataset).map((t) => t.name));
   const columns = r.headers.map((name, i) => ({ name: /^\d{4}-\d\d$/.test(name) ? month(name) : name, dtype: r.types[i], tag: tags.has(name),
     cell: (row) => (definition.type === "summary" && isNumber(r.types[i]) && row[i] == null ? "–" : /^\d{4}-\d\d$/.test(row[i]) ? month(row[i]) : show(row[i], r.types[i], definition.decimals)) }));
-  fill(into, r.row_count > r.rows.length && note("", `Showing the first ${count(r.rows.length)} of ${count(r.row_count)} rows. The Excel download has them all, and the totals below cover them all.`),
+  fill(into, r.row_count > r.rows.length && note("", `Showing the first ${count(r.rows.length)} of ${count(r.row_count)} rows. The Excel file has them all, and the totals below cover them all.`),
     table(columns, r.rows, { total: r.total, decimals: definition.decimals, empty: "No lines for these months and filters." }));
 }

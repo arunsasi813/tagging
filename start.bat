@@ -5,7 +5,7 @@ if not exist .venv\Scripts\python.exe (
   py -3 -m venv .venv 2>nul || python -m venv .venv
 )
 if not exist .venv\Scripts\python.exe (
-  echo Python 3.10 or newer is needed. Install it from python.org, tick "Add python.exe to PATH", then try again.
+  echo Python 3.11 or newer is needed. Install it from python.org, tick "Add python.exe to PATH", then try again.
   pause
   exit /b 1
 )
@@ -16,4 +16,4 @@ if errorlevel 1 (
   exit /b 1
 )
 .venv\Scripts\python -m app
-pause
+if errorlevel 1 pause

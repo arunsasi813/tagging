@@ -9,8 +9,13 @@
 </head>
 <body>
 <nav id="nav" aria-label="Main"></nav>
-<main id="main" tabindex="-1"></main>
+<main id="main" tabindex="-1"><p>Opening…</p></main>
 <div id="toasts" role="status" aria-live="polite"></div>
 <script type="module" src="app.js"></script>
+<script nomodule>
+  // Only runs when Windows falls back to Internet Explorer because Edge WebView2 is missing.
+  document.getElementById("main").innerHTML = "<h1>One more thing to install</h1><p>This app needs the free Microsoft Edge WebView2 Runtime. " +
+    "Search for \"WebView2 Runtime\" on microsoft.com, install the Evergreen version, then start the app again.</p>";
+</script>
 </body>
 </html>

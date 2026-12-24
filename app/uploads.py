@@ -1,7 +1,6 @@
 """Checking an uploaded file and importing it into a period."""
 import re
 import shutil
-import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 
@@ -19,10 +18,10 @@ def staging():
     return db.data_dir() / "staging"
 
 
-def clear_old_staging():
+def clear_staging():
+    """Drop files that were checked but never imported the last time the app was open."""
     for f in staging().iterdir():
-        if time.time() - f.stat().st_mtime > 86_400:
-            f.unlink(missing_ok=True)
+        f.unlink(missing_ok=True)
 
 
 def staged_file(token):

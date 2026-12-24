@@ -1,4 +1,4 @@
-import { api, busy, choice, confirm, count, dialog, downloadButton, errorNote, fileChoice, fill, h, head, meta, state, table, tagInputs, tagsOf, toast } from "../ui.js";
+import { api, busy, choice, confirm, count, dialog, errorNote, fileChoice, fill, h, head, meta, saveButton, sendFile, state, table, tagInputs, tagsOf, toast } from "../ui.js";
 
 const KINDS = [["mapping", "Mapping"], ["starts_with", "Starts with"]];
 const SHOWN = 500;
@@ -7,8 +7,8 @@ const heading = (c) => (c.op === "starts_with" ? `${c.name} starts with` : c.nam
 export async function render(root) {
   state.kind ??= "mapping";
   const redraw = () => render(root), files = fileChoice(redraw);
-  const file = state.file, kind = state.kind, base = `rules/${file}/${kind}`, columns = meta.layout[file][kind];
-  const [rules, suggestions] = await Promise.all([api(base), api(`suggestions/${file}`)]);
+  const file = state.file, kind = state.kind, what = { dataset: file, kind }, columns = meta.layout[file][kind];
+  const [rules, suggestions] = await Promise.all([api("get_rules", what), api("suggestions", { dataset: file })]);
   const list = h("div", { class: "stack" });
   const edit = (rule) => ruleDialog({ file, kind, rule, match: rule?.match || {}, tags: rule?.tags || {}, suggestions, onsaved: () => { toast("Line saved."); redraw(); } });
   const search = h("input", { type: "search", class: "grow", placeholder: "Search these lines…", "aria-label": "Search rules", oninput: draw });
@@ -22,8 +22,8 @@ export async function render(root) {
       ...tagsOf(file).map((t) => ({ name: t.name, tag: true, cell: (r) => r.tags[t.key] ?? "" })),
       { name: "", cell: (r) => h("div", { class: "row", style: "flex-wrap:nowrap" }, h("button", { class: "link", onclick: () => edit(r) }, "Edit"),
         h("button", { class: "link danger", onclick: () => confirm(`Delete line ${r.line_no}?`, "Months already tagged keep their tags until you rerun them.", "Delete line",
-          async () => { await api("rules/delete", { body: { ids: [r.id] } }); redraw(); }, true) }, "Delete")) },
-    ], found.slice(0, SHOWN), { empty: rules.length ? "No lines match your search." : "No lines yet. Add them one by one, or download the template, fill it in and upload it." }),
+          async () => { await api("delete_rules", { ids: [r.id] }); redraw(); }, true) }, "Delete")) },
+    ], found.slice(0, SHOWN), { empty: rules.length ? "No lines match your search." : "No lines yet. Add them one by one, or save the template, fill it in and upload it." }),
     found.length > SHOWN && h("p", { class: "muted" }, `Showing the first ${SHOWN} of ${count(found.length)}. Search to find the others.`));
   }
   draw();
@@ -31,8 +31,8 @@ export async function render(root) {
   fill(root,
     head("Rules", "Mapping runs first. Starts with fills in what Mapping left blank. Whatever is left is tagged by hand.", files,
       choice("Rule table", KINDS, kind, (k) => { state.kind = k; redraw(); })),
-    h("div", { class: "row" }, search, h("button", { class: "primary", onclick: () => edit(null) }, "Add line"), h("button", { onclick: () => uploadDialog(base, redraw) }, "Upload Excel"),
-      downloadButton("Download template", `${base}/template.xlsx`), rules.length > 0 && downloadButton("Download lines", `${base}/rules.xlsx`)),
+    h("div", { class: "row" }, search, h("button", { class: "primary", onclick: () => edit(null) }, "Add line"), h("button", { onclick: () => uploadDialog(what, redraw) }, "Upload Excel"),
+      saveButton("Save template", "save_rules_workbook", { ...what, template: true }), rules.length > 0 && saveButton("Save lines to Excel", "save_rules_workbook", { ...what, template: false })),
     list,
     h("p", { class: "muted small" }, kind === "mapping" ? "When several lines fit, the one with the most columns filled in wins." : "When several lines fit, the one with the longest text wins.",
       " New and changed lines are used on the next upload. For a month already uploaded, use Test run. The columns compared here can be changed in Settings."));
@@ -54,7 +54,7 @@ export function ruleDialog({ file, kind, rule, match, tags, suggestions, onsaved
   draw();
   const save = (close, again) => (e) => busy(e.currentTarget, "Saving…", async () => {
     const data = { match: Object.fromEntries(fields.map(([c, i]) => [c.col, i.value])), tags: outputs.values() };
-    try { await api(`rules/${file}/${table}${rule ? `/${rule.id}` : ""}`, { method: rule ? "PUT" : "POST", body: data }); }
+    try { await api("save_rule", { dataset: file, kind: table, rule_id: rule?.id ?? null, ...data }); }
     catch (error) { return fill(message, errorNote(error)); }
     onsaved();
     if (!again) return close();
@@ -64,7 +64,7 @@ export function ruleDialog({ file, kind, rule, match, tags, suggestions, onsaved
     !rule && kind && h("button", { onclick: save(close, true) }, "Save and add another"), h("button", { class: "primary", onclick: save(close) }, "Save line")]);
 }
 
-function uploadDialog(base, redraw) {
+function uploadDialog(what, redraw) {
   const file = h("input", { type: "file", accept: ".xlsx,.xlsm" }), message = h("div", {});
   const add = h("input", { type: "radio", name: "mode", checked: true }), replace = h("input", { type: "radio", name: "mode" });
   dialog("Upload rule lines from Excel", h("div", { class: "stack" },
@@ -75,7 +75,7 @@ function uploadDialog(base, redraw) {
     if (!file.files[0]) return file.focus();
     return busy(e.currentTarget, "Loading…", async () => {
       try {
-        const r = await api(`${base}/upload`, { form: { replace: replace.checked, file: file.files[0] } });
+        const r = await api("upload_rules", { ...what, replace: replace.checked, token: await sendFile(file.files[0]) });
         close(); toast(`${count(r.added)} added, ${count(r.updated)} updated, ${count(r.unchanged)} unchanged, ${count(r.removed)} removed.`); redraw();
       } catch (error) { fill(message, errorNote(error)); }
     });

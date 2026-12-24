@@ -24,12 +24,12 @@ export async function render(root) {
     const mine = ++asked;
     if (!("page" in change)) view.page = 1;
     Object.assign(view, change);
-    const result = await api("lines", { body: { ...query(), sort: view.sort, descending: view.descending, page: view.page, size: SIZE } }).catch((e) => toast(e.message, true));
+    const result = await api("lines", { ...query(), sort: view.sort, descending: view.descending, page: view.page, size: SIZE }).catch((e) => toast(e.message, true));
     if (!result || mine !== asked) return;
     data = result; picked = new Set(); everything = false; lastPick = null;
     draw();
   }
-  const refreshTags = async () => { suggestions = await api(`suggestions/${file}`); };
+  const refreshTags = async () => { suggestions = await api("suggestions", { dataset: file }); };
 
   let typing;
   const search = h("input", { type: "search", class: "grow", placeholder: "Search nominal, description, supplier, invoice…", "aria-label": "Search lines",
@@ -98,14 +98,14 @@ export async function render(root) {
         h("button", { type: "button", onclick: () => makeRule(chosen[0]) }, "Make a rule from this"),
         chosen.some((r) => tagsOf(file).some((t) => ["manual", "file"].includes(r[`s_${t.key.slice(2)}`]))) &&
           h("button", { type: "button", class: "link", onclick: () => confirm("Give these lines back to the rules?", `Tags made by hand or uploaded on ${lines(n)} are removed, and the rules tag them again.`, "Use the rules",
-            async () => { await api("lines/reset", { body: selection() }); toast("The rules have tagged these lines again."); await load({ page: view.page }); }) }, "Use the rules instead")),
+            async () => { await api("reset_lines", { selection: selection() }); toast("The rules have tagged these lines again."); await load({ page: view.page }); }) }, "Use the rules instead")),
       tagsOf(file).length > 1 && h("p", { class: "small muted" }, "A box left empty keeps what the line already has."));
   }
   function apply(button) {
     const values = inputs.values();
     if (!Object.values(values).some(Boolean)) return inputs.first.focus();
     return busy(button, "Tagging…", async () => {
-      const done = await api("lines/tag", { body: { ...selection(), values } });
+      const done = await api("tag_lines", { selection: selection(), values });
       toast(`${lines(done.lines)} tagged.`);
       await refreshTags();
       await load({ page: view.tab === "todo" ? 1 : view.page });

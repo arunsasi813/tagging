@@ -17,23 +17,35 @@ function add(el, kids) {
 }
 export function fill(el, ...kids) { el.replaceChildren(); add(el, kids); return el; }
 
-// ---------------------------------------------------------------- talking to the server
+// ---------------------------------------------------------------- the bridge to Python (app/bridge.py)
 
-export async function api(path, { method, body, form } = {}) {
-  const options = { method: method || (body || form ? "POST" : "GET") };
-  if (body) { options.body = JSON.stringify(body); options.headers = { "Content-Type": "application/json" }; }
-  if (form) { options.body = new FormData(); for (const [k, v] of Object.entries(form)) options.body.append(k, v); }
-  let response;
-  try { response = await fetch("/api/" + path, options); }
-  catch { throw new Error("The app is not answering. Check that its window is still open, then try again."); }
-  if (!response.ok) throw await problem(response);
-  return response.json();
+const ready = new Promise((resolve) => {
+  if (window.pywebview?.api?.call) resolve();
+  else addEventListener("pywebviewready", () => resolve(), { once: true });
+});
+
+/** Run one of the actions in app/actions.py and return its result. */
+export async function api(action, args = {}) {
+  await ready;
+  const answer = await window.pywebview.api.call(action, args);
+  if (answer.error) throw Object.assign(new Error(answer.error), { details: answer.details });
+  return answer.result;
 }
-async function problem(response) {
-  const data = await response.json().catch(() => ({}));
-  const error = new Error(data.error || "Something went wrong in the app. Its window shows the details.");
-  error.details = data.details || [];
-  return error;
+
+/** Hand a chosen or dropped file to Python piece by piece. Returns the token it is kept under. */
+export async function sendFile(file) {
+  const PIECE = 3 * 1024 * 1024;
+  let token = null;
+  for (let at = 0; at === 0 || at < file.size; at += PIECE) {
+    const url = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error(`${file.name} could not be read. Close it in Excel and try again.`));
+      reader.readAsDataURL(file.slice(at, at + PIECE));
+    });
+    token = await api("receive", { name: file.name, data: url.slice(url.indexOf(",") + 1), token });
+  }
+  return token;
 }
 
 /** Run something slow from a button: shows `label` meanwhile and reports a failure. */
@@ -46,16 +58,12 @@ export async function busy(button, label, work) {
   finally { button.disabled = false; button.replaceChildren(...before); }
 }
 
-export function downloadButton(text, url, props = {}) {
+/** A button that makes a file and asks where to keep it. `args` may be a function, read when clicked. */
+export function saveButton(text, action, args, props = {}) {
   return h("button", {
-    type: "button", ...props, onclick: (e) => busy(e.currentTarget, "Preparing…", async () => {
-      const response = await fetch("/api/" + (typeof url === "function" ? url() : url));
-      if (!response.ok) throw await problem(response);
-      const header = response.headers.get("Content-Disposition") || "";
-      const name = /filename\*=utf-8''([^;]+)/i.exec(header)?.[1] || /filename="([^"]+)"/.exec(header)?.[1] || "download.xlsx";
-      const link = h("a", { href: URL.createObjectURL(await response.blob()), download: decodeURIComponent(name) });
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    type: "button", ...props, onclick: (e) => busy(e.currentTarget, "Saving…", async () => {
+      const path = await api(action, typeof args === "function" ? args() : args);
+      if (path) toast(`Saved to ${path}`);
     }),
   }, text);
 }
@@ -63,12 +71,21 @@ export function downloadButton(text, url, props = {}) {
 // ---------------------------------------------------------------- shared state
 
 export const meta = {};
-export async function loadMeta() { Object.assign(meta, await api("meta")); }
-
-const saved = JSON.parse(localStorage.getItem("tagging") || "{}");
-export const state = new Proxy(saved, {
-  set(target, key, value) { target[key] = value; localStorage.setItem("tagging", JSON.stringify(target)); return true; },
+/** What was last on screen (file, period, columns). Python keeps it, so it is there the next time the app opens. */
+let saving, remembered;
+export const state = new Proxy({}, {
+  set(target, key, value) {
+    if (target[key] === value) return true;
+    target[key] = value;
+    clearTimeout(saving);
+    saving = setTimeout(() => api("save_ui", { state: { ...target } }), 300);
+    return true;
+  },
 });
+export async function loadMeta() {
+  Object.assign(meta, await api("meta"));
+  if (!remembered) { remembered = true; Object.assign(state, meta.ui); }
+}
 
 export const tagsOf = (file) => meta.tag_columns.filter((t) => t.dataset === file);
 export const fieldsOf = (file) => [

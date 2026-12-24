@@ -52,6 +52,19 @@ def write_tagged(batch_id):
         return path
 
 
+def save_all_due(quiet_seconds):
+    """Write every tagged workbook that is out of date and has been left alone for a while."""
+    before = (datetime.now() - timedelta(seconds=quiet_seconds)).isoformat(timespec="seconds")
+    with db.connect() as con:
+        due = [r[0] for r in con.execute(
+            "SELECT id FROM batches WHERE active = 1 AND revision <> saved_revision AND changed_at <= ?", (before,))]
+    for batch_id in due:
+        try:
+            write_tagged(batch_id)
+        except Exception as e:  # keep going: the database still holds everything
+            problems[batch_id] = f"The saved copy could not be written: {e}"
+
+
 class FolderSaver(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
@@ -59,12 +72,4 @@ class FolderSaver(threading.Thread):
 
     def run(self):
         while not self.stopping.wait(5):
-            before = (datetime.now() - timedelta(seconds=QUIET_SECONDS)).isoformat(timespec="seconds")
-            with db.connect() as con:
-                due = [r[0] for r in con.execute(
-                    "SELECT id FROM batches WHERE active = 1 AND revision <> saved_revision AND changed_at <= ?", (before,))]
-            for batch_id in due:
-                try:
-                    write_tagged(batch_id)
-                except Exception as e:  # keep going: the database still holds everything
-                    problems[batch_id] = f"The saved copy could not be written: {e}"
+            save_all_due(QUIET_SECONDS)
