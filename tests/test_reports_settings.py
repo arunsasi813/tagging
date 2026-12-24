@@ -8,7 +8,7 @@ def run(app, period_from="2026-10", period_to="2026-11", **definition):
 
 
 def two_months(app):
-    app.rule("flown", "mapping", {"c_nominal": "4001"}, {"t_tag": "Pax"})
+    app.rule("flown", "Mapping", {"c_nominal": "4001"}, {"t_tag": "Pax"})
     app.load("flown", gl([{"Nominal": "4001", "Accounted Value SUM": 10.0}]), period="2026-10")
     app.load("flown", gl([{"Nominal": "4001", "Accounted Value SUM": 5.5}, {"Nominal": "4002", "Accounted Value SUM": -2.0}]))
 
@@ -68,7 +68,7 @@ def test_adding_a_column(app):
 
 
 def test_optional_tag_columns_count_as_tagged_when_blank(app):
-    app.rule("bs", "mapping", {"c_nominal": "2101"}, {"t_account": "A"})
+    app.rule("bs", "Mapping", {"c_nominal": "2101"}, {"t_account": "A"})
     app.load("bs", gl([{"Nominal": "2101"}]))
     assert app.ok("periods")["periods"][0]["files"]["bs"]["to_tag"] == 1
     for key in ("t_primary_tag", "t_secondary_tag", "t_forward_sales", "t_md_report"):

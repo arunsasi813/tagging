@@ -1,4 +1,6 @@
 // Shared helpers. Everything on screen is built with h(), which only ever inserts text as text.
+import { icon } from "./icons.js";
+export { icon };
 
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
@@ -72,8 +74,9 @@ export function saveButton(text, action, args, props = {}) {
 
 export const meta = {};
 /** What was last on screen (file, period, columns). Python keeps it, so it is there the next time the app opens. */
+const stored = {};
 let saving, remembered;
-export const state = new Proxy({}, {
+export const state = new Proxy(stored, {
   set(target, key, value) {
     if (target[key] === value) return true;
     target[key] = value;
@@ -84,7 +87,12 @@ export const state = new Proxy({}, {
 });
 export async function loadMeta() {
   Object.assign(meta, await api("meta"));
-  if (!remembered) { remembered = true; Object.assign(state, meta.ui); }
+  if (!remembered) { remembered = true; Object.assign(stored, meta.ui); applyTheme(); }
+}
+/** Light, dark, or whatever the computer is set to. */
+export function applyTheme(theme = state.theme) {
+  if (theme && theme !== "system") document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
 }
 
 export const tagsOf = (file) => meta.tag_columns.filter((t) => t.dataset === file);
@@ -125,16 +133,35 @@ export const note = (kind, ...kids) => h("div", { class: `note ${kind}`, role: k
 export const errorNote = (e) => note("bad", h("p", {}, e.message), e.details?.length ? h("ul", {}, e.details.map((d) => h("li", {}, d))) : null);
 export const head = (title, text, ...controls) => h("header", { class: "head" },
   h("div", {}, h("h1", {}, title), text && h("p", { class: "muted" }, text)), h("div", { class: "row" }, ...controls));
+export const empty = (...kids) => h("div", { class: "panel empty stack" }, ...kids);
 
-export function choice(label, options, value, onpick) {
-  return h("div", { class: "switch", role: "group", "aria-label": label }, options.map(([key, text]) =>
+/** An icon-only button. The label is its name for screen readers and its tooltip. */
+export const iconButton = (name, label, onclick, cls = "quiet square") => h("button", { type: "button", class: cls, title: label, "aria-label": label, onclick }, icon(name));
+
+export function choice(label, options, value, onpick, cls = "") {
+  return h("div", { class: `switch ${cls}`, role: "group", "aria-label": label }, options.map(([key, text]) =>
     h("button", { type: "button", "aria-pressed": String(key === value), onclick: () => key !== value && onpick(key) }, text)));
 }
 export function fileChoice(onpick) {
   state.file ??= "flown";
   document.getElementById("main").dataset.file = state.file;
-  return choice("File", Object.entries(meta.datasets), state.file, (file) => { state.file = file; onpick(); });
+  return choice("File", Object.entries(meta.datasets), state.file, (file) => { state.file = file; onpick(); }, "files");
 }
+export const fileName = (file) => h("span", { class: "file-name", "data-file": file }, meta.datasets[file]);
+export const pill = (text) => h("span", { class: "pill", title: text }, text);
+
+/** Tags as pills, in column order. With several columns each pill's tooltip names its column. */
+export const tagPills = (file, tags) => tagsOf(file).filter((t) => tags[t.key]).map((t) => h("span", { class: "pill", title: `${t.name}: ${tags[t.key]}` }, tags[t.key]));
+export const percentBadge = (percent, title) => h("span", { class: `percent-badge ${percent >= 90 ? "" : "some"}`, title }, h("i", { style: `--p:${percent}%` }), `${percent}%`);
+
+/** How one uploaded file was tagged: by the steps, by a person, and what is left. */
+export function splitBar(f, thin = false) {
+  const parts = [["auto", f.auto], ["person", f.person], ["open", f.to_tag]].filter(([, n]) => n > 0);
+  const names = { auto: "tagged automatically", person: "tagged by hand", open: "still to tag" };
+  return h("div", { class: `split ${thin ? "thin" : ""}`, role: "img", "aria-label": parts.map(([k, n]) => `${count(n)} ${names[k]}`).join(", ") },
+    parts.map(([k, n]) => h("i", { class: k, style: `flex:${n}`, title: `${count(n)} ${names[k]}` })));
+}
+
 /** Pick one of the months uploaded for the current file. Returns null when there are none. */
 export function periodChoice(onpick) {
   const periods = meta.periods.filter((p) => p.dataset === state.file).map((p) => p.period);
@@ -143,26 +170,33 @@ export function periodChoice(onpick) {
   return h("select", { "aria-label": "Period", value: state.period, onchange: (e) => { state.period = e.target.value; onpick(); } },
     periods.map((p) => h("option", { value: p }, month(p))));
 }
-export const noPeriods = () => h("div", { class: "panel empty stack" },
-  h("p", {}, `No ${meta.datasets[state.file]} file has been uploaded yet.`),
-  h("p", {}, h("a", { class: "button primary", href: "#/upload" }, "Upload files")));
+export const noPeriods = () => empty(h("p", {}, `No ${meta.datasets[state.file] || ""} file has been uploaded yet.`),
+  h("div", { class: "row" }, h("a", { class: "button primary", href: "#/upload" }, icon("upload"), "Upload files")));
 
 export function select(options, value, props = {}) {
   return h("select", { value, ...props }, options.map(([v, text]) => h("option", { value: v }, text)));
 }
 
 /** columns: [{name, dtype, tag, wide, cell(row)}] */
-export function table(columns, rows, { total, decimals, cls = "", empty = "Nothing to show.", onrow } = {}) {
-  if (!rows.length) return h("div", { class: "panel empty" }, empty);
-  const kind = (c) => [isNumber(c.dtype) && "num", c.tag && "tag", c.wide && "wide"].filter(Boolean).join(" ") || null;
+export function table(columns, rows, { total, decimals, cls = "", empty: nothing = "Nothing to show.", onrow } = {}) {
+  if (!rows.length) return empty(h("p", {}, nothing));
+  const kind = (c) => [isNumber(c.dtype) && "num", c.tag && "tag", c.wide && "wide", c.actions && "actions"].filter(Boolean).join(" ") || null;
   return h("div", { class: `scroll ${cls}`, tabindex: "0" }, h("table", {},
     h("thead", {}, h("tr", {}, columns.map((c) => h("th", { class: kind(c), scope: "col" }, c.head || c.name)))),
     h("tbody", {}, rows.map((r) => {
-      const tr = h("tr", {}, columns.map((c) => h("td", { class: kind(c) }, c.cell(r))));
+      const tr = h("tr", {}, columns.map((c) => h("td", { class: kind(c) }, c.tag && typeof c.cell(r) === "string" ? c.cell(r) && pill(c.cell(r)) : c.cell(r))));
       onrow?.(tr, r);
       return tr;
     })),
     total && h("tfoot", {}, h("tr", {}, total.map((v, i) => h("td", { class: kind(columns[i]) }, show(v, columns[i].dtype, decimals)))))));
+}
+
+/** A finished report: {headers, types, rows, total} from Python. Months are written out, gaps show a dash. */
+export function resultTable(r, { dataset, decimals = 2, summary = false }) {
+  const tags = new Set(tagsOf(dataset).map((t) => t.name)), isMonth = (v) => /^\d{4}-\d\d$/.test(v);
+  const columns = r.headers.map((name, i) => ({ name: isMonth(name) ? month(name) : name, dtype: r.types[i], tag: tags.has(name),
+    cell: (row) => (summary && isNumber(r.types[i]) && row[i] == null ? "–" : isMonth(row[i]) ? month(row[i]) : show(row[i], r.types[i], decimals)) }));
+  return table(columns, r.rows, { total: r.total, decimals, empty: "No lines for these months and filters." });
 }
 
 export function dialog(title, body, actions) {
@@ -187,17 +221,19 @@ export function confirm(title, text, button, work, danger = false) {
 const OPS = [["equals", "is"], ["not_equals", "is not"], ["starts_with", "starts with"], ["contains", "contains"], ["one_of", "is one of (a, b, c)"],
   ["greater", "is more than / after"], ["less", "is less than / before"], ["blank", "is blank"], ["not_blank", "is not blank"]];
 const opName = Object.fromEntries(OPS);
-const FIXED = { status: ["Untagged", "Part tagged", "Tagged"], tagged_by: ["Mapping", "Starts with", "Mapping + Starts with", "Manual", "Uploaded file"] };
+const fixed = (file) => ({ status: ["Untagged", "Part tagged", "Tagged"], tagged_by: [...meta.steps[file].map((s) => s.name), "Manual", "Suggestion", "Uploaded file"] });
 
-export function filterEditor(file, filters, onchange) {
-  const fields = fieldsOf(file), name = Object.fromEntries(fields.map((f) => [f.key, f.name]));
+export const describeFilter = (file, f) => `${fieldsOf(file).find((x) => x.key === f.col)?.name || f.col} ${opName[f.op]} ${f.value ?? ""}`.trim();
+
+export function filterEditor(file, filters, onchange, fields = fieldsOf(file)) {
+  const name = Object.fromEntries(fields.map((f) => [f.key, f.name]));
   const col = select(fields.map((f) => [f.key, f.name]), "c_nominal", { "aria-label": "Column to filter" });
   const op = select(OPS, "equals", { "aria-label": "Condition" });
   const list = h("datalist", { id: "filter-values" });
   const value = h("input", { "aria-label": "Value", placeholder: "Value", list: "filter-values" });
   const sync = () => {
     value.hidden = op.value.endsWith("blank");
-    fill(list, (FIXED[col.value] || []).map((v) => h("option", { value: v })));
+    fill(list, (fixed(file)[col.value] || []).map((v) => h("option", { value: v })));
     value.placeholder = fields.find((f) => f.key === col.value).dtype === "date" ? "2026-11-30" : "Value";
   };
   col.onchange = op.onchange = sync;
@@ -208,8 +244,8 @@ export function filterEditor(file, filters, onchange) {
       if (!value.hidden && !value.value.trim()) return value.focus();
       onchange([...filters, { col: col.value, op: op.value, value: value.hidden ? null : value.value.trim() }]);
     },
-  }, filters.map((f, i) => h("span", { class: "chip" }, `${name[f.col] || f.col} ${opName[f.op]} ${f.value ?? ""}`,
-    h("button", { type: "button", "aria-label": `Remove filter on ${name[f.col]}`, onclick: () => onchange(filters.filter((_, j) => j !== i)) }, "×"))),
+  }, filters.map((f, i) => h("span", { class: "chip" }, describeFilter(file, f),
+    h("button", { type: "button", "aria-label": `Remove filter on ${name[f.col]}`, onclick: () => onchange(filters.filter((_, j) => j !== i)) }, icon("close", 14)))),
   col, op, value, list, h("button", {}, "Add filter"));
 }
 
@@ -221,5 +257,9 @@ export function tagInputs(file, current, suggestions) {
     el: inputs.map(([t, input]) => h("label", { class: "field" }, t.name, input,
       h("datalist", { id: `list-${t.key}` }, (suggestions[t.key] || []).map((v) => h("option", { value: v }))))),
     values: () => Object.fromEntries(inputs.map(([t, input]) => [t.key, input.value.trim() || null])),
+    fill: (tags) => inputs.forEach(([t, input]) => { if (tags[t.key]) input.value = tags[t.key]; }),
   };
 }
+
+/** Tags picked in the search window, waiting for lines to be selected on the Tag lines page. */
+export const picked = { file: null, tags: null };

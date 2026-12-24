@@ -21,6 +21,7 @@ class Table:
     extra: list = field(default_factory=list)       # headers we do not know
     duplicates: list = field(default_factory=list)  # known headers that appear twice
     rows: list = field(default_factory=list)        # (Excel row number, cells); fully blank rows left out
+    header: list = field(default_factory=list)      # the header cells as they are in the sheet
 
 
 def _match_header(cells, names):
@@ -62,6 +63,7 @@ def read_table(path, names, min_matches):
             f"No header row found. Looked for the column names in the first {HEADER_SEARCH_ROWS} rows of every sheet: "
             + ", ".join(book.sheet_names) + ".")
     data = book.get_sheet_by_name(best.sheet).to_python(skip_empty_area=False)
+    best.header = data[best.header_row - 1]
     best.rows = [
         (i + 1, cells) for i, cells in enumerate(data)
         if i >= best.header_row and any(c is not None and to_text(c) is not None for c in cells)]
@@ -80,11 +82,11 @@ class Writer:
         self.title = f({"bold": True, "font_size": 14})
         self.formats = {
             "text": f({"num_format": "@"}), "number": f({"num_format": number}), "integer": f({"num_format": "0"}),
-            "count": f({"num_format": "#,##0"}), "date": f({"num_format": "dd-mmm-yyyy"}), "datetime": f({"num_format": "dd-mmm-yyyy hh:mm:ss"}),
+            "count": f({"num_format": "#,##0"}), "general": f({}), "date": f({"num_format": "dd-mmm-yyyy"}), "datetime": f({"num_format": "dd-mmm-yyyy hh:mm:ss"}),
         }
         self.totals = {
             k: f({"bold": True, "top": 1, "num_format": v})
-            for k, v in {"text": "@", "number": number, "integer": "0", "count": "#,##0", "date": "@"}.items()}
+            for k, v in {"text": "@", "number": number, "integer": "0", "count": "#,##0", "general": "General", "date": "@"}.items()}
 
     def _cell(self, sheet, r, c, value, dtype, formats):
         if value is None:

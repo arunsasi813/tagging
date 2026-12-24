@@ -1,4 +1,8 @@
-"""The data folder and its SQLite database."""
+"""The data folder and its small database.
+
+The lines themselves are in Parquet files (see store.py). The database holds what describes them:
+settings, steps and rules, nominals, report set-ups, and an index of every file in the folder.
+"""
 import json
 import os
 import re
@@ -11,7 +15,8 @@ from pathlib import Path
 from . import defaults
 
 ROOT = Path(__file__).resolve().parent.parent
-_write_lock = threading.Lock()
+VERSION = 2
+_write_lock = threading.RLock()
 
 
 class UserError(Exception):
@@ -34,22 +39,29 @@ CREATE TABLE tag_columns(
 CREATE TABLE nominals(
     nominal TEXT PRIMARY KEY COLLATE NOCASE,
     dataset TEXT NOT NULL CHECK(dataset IN ('flown','bs')), added_at TEXT NOT NULL);
-CREATE TABLE rule_layout(
-    dataset TEXT NOT NULL, kind TEXT NOT NULL, col TEXT NOT NULL, op TEXT NOT NULL,
-    position INTEGER NOT NULL, PRIMARY KEY(dataset, kind, col));
--- Rules are switched off, never deleted: tagged lines keep pointing at the rule that tagged them.
+-- Auto tagging runs a file's steps in position order. A deleted step stays, so old tags keep its name.
+CREATE TABLE steps(
+    id INTEGER PRIMARY KEY, dataset TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
+    columns TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL DEFAULT 'on' CHECK(state IN ('on','off','deleted')));
 CREATE TABLE rules(
-    id INTEGER PRIMARY KEY, dataset TEXT NOT NULL, kind TEXT NOT NULL, line_no INTEGER NOT NULL,
+    id INTEGER PRIMARY KEY, step_id INTEGER NOT NULL REFERENCES steps(id), line_no INTEGER NOT NULL,
     match TEXT NOT NULL, tags TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL);
-CREATE INDEX rules_by_table ON rules(dataset, kind, active);
--- One row per upload. A replaced upload keeps its lines with active=0.
+CREATE INDEX rules_by_step ON rules(step_id, active);
+-- One row per upload. A replaced or removed upload keeps its files.
 CREATE TABLE batches(
     id INTEGER PRIMARY KEY, dataset TEXT NOT NULL, period TEXT NOT NULL, filename TEXT NOT NULL,
-    original_path TEXT NOT NULL, uploaded_at TEXT NOT NULL, line_count INTEGER NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1, changed_at TEXT NOT NULL,
-    revision INTEGER NOT NULL DEFAULT 1, saved_revision INTEGER NOT NULL DEFAULT 0);
-CREATE UNIQUE INDEX one_active_batch ON batches(dataset, period) WHERE active = 1;
+    path TEXT NOT NULL, original_path TEXT NOT NULL, uploaded_at TEXT NOT NULL, line_count INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','replaced','removed')),
+    changed_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1);
+CREATE UNIQUE INDEX one_active_batch ON batches(dataset, period) WHERE state = 'active';
 CREATE TABLE reports(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, definition TEXT NOT NULL);
+-- One row per report, tagged file or test run that was generated and kept.
+CREATE TABLE generated(
+    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, dataset TEXT NOT NULL,
+    period_from TEXT NOT NULL, period_to TEXT NOT NULL, created_at TEXT NOT NULL, row_count INTEGER NOT NULL,
+    path TEXT NOT NULL, digest TEXT NOT NULL, layout TEXT NOT NULL);
+CREATE TABLE options(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE activity(id INTEGER PRIMARY KEY, at TEXT NOT NULL, text TEXT NOT NULL);
 """
 
@@ -62,6 +74,11 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def stamp() -> str:
+    """The time as it appears in file names. Never the same twice."""
+    return datetime.now().strftime("%Y%m%d-%H%M%S-%f")[:-3]
+
+
 def plural(n, word):
     return f"{n:,} {word}{'' if n == 1 else 's'}"
 
@@ -71,19 +88,14 @@ def column_key(name: str) -> str:
 
 
 def source_key(tag_key: str) -> str:
-    """The column that records how a tag was set: mapping, starts_with, manual or file."""
+    """The column that records how a tag was set: manual, suggestion, file, or step:<id>."""
     return "s_" + tag_key[2:]
 
 
-def _open() -> sqlite3.Connection:
-    con = sqlite3.connect(data_dir() / "tagging.db", timeout=60, isolation_level=None, check_same_thread=False)
-    con.row_factory = sqlite3.Row
-    return con
-
-
 @contextmanager
-def connect():
-    con = _open()
+def connect(path=None):
+    con = sqlite3.connect(path or data_dir() / "tagging.db", timeout=60, isolation_level=None, check_same_thread=False)
+    con.row_factory = sqlite3.Row
     try:
         yield con
     finally:
@@ -106,44 +118,39 @@ def log(con, text):
     con.execute("INSERT INTO activity(at, text) VALUES(?, ?)", (now(), text))
 
 
-def touch(con, batch_id):
-    """Mark a batch as changed, so its tagged workbook in the folder is written again."""
-    con.execute("UPDATE batches SET revision = revision + 1, changed_at = ? WHERE id = ?", (now(), batch_id))
-
-
 def init():
-    data_dir().mkdir(parents=True, exist_ok=True)
-    (data_dir() / "staging").mkdir(exist_ok=True)
-    with transaction() as con:
-        if con.execute("PRAGMA user_version").fetchone()[0] == 0:
-            _create(con)
-            con.execute("PRAGMA user_version = 1")
+    from .upgrade import upgrade_from_1
+    for folder in (data_dir(), data_dir() / "staging"):
+        folder.mkdir(parents=True, exist_ok=True)
+    with connect() as con:
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
+        with transaction() as con:
+            create(con)
+    elif version == 1:
+        upgrade_from_1()
+    elif version > VERSION:
+        raise UserError("This data folder was made by a newer version of the app. Update the app to open it.")
 
 
-def _create(con):
-    for statement in SCHEMA.split(";"):
+def create(con, fill=True):
+    """Set up an empty database. With fill=False the tables are left empty, ready for an upgrade."""
+    con.execute(f"PRAGMA user_version = {VERSION}")
+    for statement in re.sub(r"--.*", "", SCHEMA).split(";"):
         if statement.strip():
             con.execute(statement)
-    columns = [(column_key(n), n, t, int(r), i) for i, (n, t, r) in enumerate(defaults.UPLOAD_COLUMNS)]
-    con.executemany("INSERT INTO columns VALUES(?,?,?,?,?)", columns)
+    if not fill:
+        return
+    con.executemany(
+        "INSERT INTO columns VALUES(?,?,?,?,?)",
+        [(column_key(n), n, t, int(r), i) for i, (n, t, r) in enumerate(defaults.UPLOAD_COLUMNS)])
     con.executemany(
         "INSERT INTO tag_columns(key, dataset, name, position) VALUES(?,?,?,?)",
         [(k, d, n, i) for i, (k, d, n) in enumerate(defaults.TAG_COLUMNS)])
-    # No declared types on the value columns: values are converted before they are stored,
-    # and the type chosen in Settings can change later.
-    value_columns = [c[0] for c in columns]
-    for key, _, _ in defaults.TAG_COLUMNS:
-        value_columns += [key, source_key(key)]
-    con.execute(
-        "CREATE TABLE lines(id INTEGER PRIMARY KEY, batch_id INTEGER NOT NULL REFERENCES batches(id), "
-        "row_no INTEGER NOT NULL, mapping_rule_id INTEGER, starts_rule_id INTEGER, "
-        + ", ".join(value_columns) + ")")
-    con.execute("CREATE INDEX lines_by_batch ON lines(batch_id, row_no)")
-    for dataset in defaults.DATASETS:
-        for kind, cols in defaults.RULE_LAYOUT.items():
-            con.executemany(
-                "INSERT INTO rule_layout VALUES(?,?,?,?,?)",
-                [(dataset, kind, col, op, i) for i, (col, op) in enumerate(cols)])
+    con.executemany(
+        "INSERT INTO steps(dataset, position, name, columns) VALUES(?,?,?,?)",
+        [(d, i, name, json.dumps([{"col": c, "op": op} for c, op in cols]))
+         for d in defaults.DATASETS for i, (name, cols) in enumerate(defaults.STEPS)])
     con.executemany(
         "INSERT INTO reports(name, definition) VALUES(?, ?)",
         [(name, json.dumps(d)) for name, d in defaults.REPORTS])
@@ -156,6 +163,10 @@ def upload_columns(con):
 def tag_columns(con, dataset=None):
     sql = "SELECT * FROM tag_columns" + (" WHERE dataset = ?" if dataset else "") + " ORDER BY position"
     return [dict(r) for r in con.execute(sql, (dataset,) if dataset else ())]
+
+
+def options(con):
+    return defaults.OPTIONS | {r["name"]: json.loads(r["value"]) for r in con.execute("SELECT * FROM options")}
 
 
 def check_dataset(dataset):
@@ -172,7 +183,13 @@ def check_period(period):
 
 def active_batch(con, dataset, period):
     row = con.execute(
-        "SELECT * FROM batches WHERE dataset = ? AND period = ? AND active = 1", (dataset, period)).fetchone()
+        "SELECT * FROM batches WHERE dataset = ? AND period = ? AND state = 'active'", (dataset, period)).fetchone()
     if row is None:
         raise UserError(f"No {defaults.DATASETS[check_dataset(dataset)]} file has been uploaded for {check_period(period)}.")
     return row
+
+
+def active_batches(con, dataset, period_from="0", period_to="9"):
+    return con.execute(
+        "SELECT * FROM batches WHERE dataset = ? AND period BETWEEN ? AND ? AND state = 'active' ORDER BY period",
+        (check_dataset(dataset), period_from, period_to)).fetchall()

@@ -39,7 +39,17 @@ class App:
     def __init__(self, folder):
         self.folder = folder
         self.save_as = lambda name: folder / name  # stands in for the Save as window
-        self.bridge = Bridge(lambda name: self.save_as(name))
+        self.windows = []                          # what the other windows were asked to do
+        self.bridge = Bridge(self)
+
+    def ask_where(self, name):
+        return self.save_as(name)
+
+    def open_search(self, **request):
+        self.windows.append(("open_search", request))
+
+    def use_tags(self, **found):
+        self.windows.append(("use_tags", found))
 
     def call(self, action, **arguments):
         return json.loads(json.dumps(self.bridge.call(action, json.loads(json.dumps(arguments)))))
@@ -70,8 +80,20 @@ class App:
         return self.ok("commit_upload", token=checked["token"], **{
             "dataset": dataset, "period": period, "add_nominals": new, "skip_blank_nominal": True} | options)
 
-    def rule(self, dataset, kind, match, tags):
-        return self.ok("save_rule", dataset=dataset, kind=kind, match=match, tags=tags)
+    def step(self, dataset, name):
+        return next(s["id"] for s in self.ok("meta")["steps"][dataset] if s["name"] == name)
+
+    def rule(self, dataset, step, match, tags):
+        return self.ok("save_rule", step_id=self.step(dataset, step), match=match, tags=tags)
+
+    def select(self, ids=None, dataset="flown", period="2026-11", **more):
+        """What the page sends along with an action on selected lines."""
+        now = self.lines(dataset, period, filters=more.get("filters", []))
+        return {"dataset": dataset, "period": period, "batch": now["batch"], "ids": ids,
+                "expected": now["total"] if ids is None else len(ids)} | more
+
+    def by_hand(self, ids, dataset="flown", **values):
+        return self.ok("tag_lines", selection=self.select(ids, dataset), values=values)
 
     def lines(self, dataset="flown", period="2026-11", **query):
         return self.ok("lines", dataset=dataset, period=period, **query)

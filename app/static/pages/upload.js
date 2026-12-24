@@ -1,4 +1,4 @@
-import { amount, api, busy, count, errorNote, fill, h, head, lines, loadMeta, meta, month, note, select, sendFile, state, table } from "../ui.js";
+import { amount, api, busy, count, errorNote, fileName, fill, h, head, icon, lines, loadMeta, meta, month, note, select, sendFile, splitBar, state, table } from "../ui.js";
 
 const NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -20,7 +20,7 @@ export async function render(root) {
     cards.forEach((c) => c.draw());
   }
   drawPeriod();
-  fill(root, head("Upload files", "Each file is checked before anything is saved. The rules are applied as it comes in.", picker),
+  fill(root, head("Upload files", "Each file is checked before anything is saved, then the auto tagging steps run on it.", picker),
     h("div", { class: "two" }, cards.map((c) => c.el)));
 }
 
@@ -31,8 +31,8 @@ class Card {
 
   draw() {
     const body = { choose: () => this.choose(), checking: () => h("p", { class: "empty" }, `Checking ${this.filename}…`), checked: () => this.checked(), done: () => this.done() }[this.step]();
-    fill(this.el, h("div", { class: "row spread" }, h("span", { class: "file-name" }, this.name),
-      this.step === "checked" && h("button", { class: "link", onclick: () => this.restart() }, "Choose another file")), body);
+    fill(this.el, h("div", { class: "row spread" }, fileName(this.file),
+      this.step === "checked" && h("button", { class: "quiet little", onclick: () => this.restart() }, "Choose another file")), body);
   }
 
   restart() { this.step = "choose"; this.error = null; this.draw(); }
@@ -42,7 +42,7 @@ class Card {
     const drop = h("label", { class: "drop",
       ondragover: (e) => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"),
       ondrop: (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) this.send(e.dataTransfer.files[0]); } },
-    input, h("b", {}, `Choose the ${this.name} file`), h("span", { class: "muted" }, "or drop it here (.xlsx)"));
+    input, icon("sheet", 28), h("b", {}, `Choose the ${this.name} file`), h("span", { class: "muted" }, "or drop it here (.xlsx)"));
     const now = this.existing(this.file);
     return [this.error && errorNote(this.error), drop,
       now && h("p", { class: "muted small" }, `${month(state.uploadPeriod)} already has ${lines(now.lines)} from ${now.filename}. A new file will replace it.`)];
@@ -76,11 +76,11 @@ class Card {
     }
     return [facts,
       main && main.period !== state.uploadPeriod && note("warn", h("p", {}, `Most lines are dated ${month(main.period)}, but the period above is ${month(state.uploadPeriod)}. `),
-        h("button", { class: "link", onclick: () => this.setPeriod(main.period) }, `Use ${month(main.period)}`)),
+        h("button", { class: "little", onclick: () => this.setPeriod(main.period) }, `Use ${month(main.period)}`)),
       r.missing.length > 0 && note("warn", `Not in the file, so left blank: ${r.missing.join(", ")}.`),
       r.extra.length > 0 && note("warn", `Not on your column list, so not saved: ${r.extra.join(", ")}. Add them in Settings to keep them.`),
       r.duplicates.length > 0 && note("warn", `More than one column is called ${r.duplicates.join(", ")}. The first one is used.`),
-      r.tags_in_file.length > 0 && note("", `The file already has ${r.tags_in_file.join(", ")}. Those tags are kept, and the rules fill in the rest. Test run shows where the rules disagree.`),
+      r.tags_in_file.length > 0 && note("", `The file already has ${r.tags_in_file.join(", ")}. Those tags are kept, and the steps fill in the rest. Test run shows where the rules disagree.`),
       blank.lines > 0 && h("label", { class: "check note warn" },
         h("input", { type: "checkbox", checked: this.skipBlank, onchange: (e) => { this.skipBlank = e.target.checked; this.draw(); } }),
         h("span", {}, `Leave out ${lines(blank.lines)} with no nominal, usually a total row (row ${blank.rows.join(", ")}${blank.lines > blank.rows.length ? "…" : ""}, accounted value ${amount(blank.value)})`)),
@@ -121,14 +121,14 @@ class Card {
   }
 
   done() {
-    const s = this.saved, left = s.lines - s.status.Tagged;
+    const s = this.saved, left = s.to_tag;
     const open = (page) => () => { state.file = this.file; state.period = s.period; location.hash = `#/${page}`; };
-    return [note("good", h("h3", {}, `${lines(s.lines)} saved for ${month(s.period)}`)),
-      h("dl", { class: "facts" }, [...Object.entries(s.tagged_by).map(([k, n]) => [`Tagged by ${k}`, count(n)]), ["Still to tag", count(left)],
+    return [note("good", h("h3", {}, `${lines(s.lines)} saved for ${month(s.period)}`)), splitBar(s),
+      h("dl", { class: "facts" }, [...s.by.map((b) => [`Tagged by ${b.name}`, count(b.lines)]), ["Still to tag", count(left)],
         ...(s.left_out ? [["Left out, no nominal", count(s.left_out)]] : []),
         ...(s.carried || s.not_carried ? [["Hand-made tags carried over", count(s.carried)], ["Hand-made tags on lines no longer in the file", count(s.not_carried)]] : []),
       ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: open("lines") }, left ? `Tag ${lines(left)}` : "View lines"),
-        h("button", { class: "link", onclick: () => this.restart() }, "Upload again"))];
+        h("button", { class: "quiet", onclick: () => this.restart() }, "Upload again"))];
   }
 }

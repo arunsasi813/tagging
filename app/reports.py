@@ -9,8 +9,8 @@ from pydantic import BaseModel
 from . import db
 from .db import UserError
 from .defaults import DATASETS
-from .query import FROM, Fields
-from .workbook import Writer
+from .generated import Sheet
+from .query import Fields, Sql, lines_of
 
 BLANK = "(blank)"
 MAX_ACROSS = 200
@@ -95,19 +95,25 @@ def run(con, d, period_from, period_to, limit=None):
     fields = Fields(con, d.dataset)
     _check(fields, d)
     where, params = fields.where([f.model_dump() for f in d.filters])
-    where = f"b.active = 1 AND b.dataset = ? AND b.period BETWEEN ? AND ? AND {where}"
-    params = [d.dataset, period_from, period_to, *params]
-    return (_detail if d.type == "detail" else _summary)(con, fields, d, where, params, limit)
+    shown = d.columns if d.type == "detail" else [*d.rows, *([d.column] if d.column else []), *(m.col for m in d.values if m.agg == "sum")]
+    needs = fields.needs("row_no", *shown, filters=[f.model_dump() for f in d.filters])
+    lines = lines_of(con, d.dataset, db.active_batches(con, d.dataset, period_from, period_to), needs)
+    with Sql(l=lines) as sql:
+        return (_detail if d.type == "detail" else _summary)(sql, fields, d, where, params, limit)
 
 
-def _detail(con, fields, d, where, params, limit):
+def _sum(field):
+    return f"fsum({field.sql})" if field.dtype == "number" else f"SUM({field.sql})"
+
+
+def _detail(sql, fields, d, where, params, limit):
     cols = [fields[c] for c in d.columns]
     numeric = [f.dtype == "number" for f in cols]
-    sums = ", ".join(f"SUM({f.sql})" if n else "NULL" for f, n in zip(cols, numeric))
-    count, *total = con.execute(f"SELECT COUNT(*), {sums} {FROM} WHERE {where}", params).fetchone()
-    rows = con.execute(
-        f"SELECT {', '.join(f.sql for f in cols)} {FROM} WHERE {where} ORDER BY b.period, l.row_no"
-        + (f" LIMIT {int(limit)}" if limit else ""), params).fetchall()
+    sums = ", ".join(_sum(f) if n else "NULL" for f, n in zip(cols, numeric))
+    count, *total = sql.row(f"SELECT COUNT(*), {sums} FROM l WHERE {where}", params)
+    rows = sql.rows(
+        f"SELECT {', '.join(f.sql for f in cols)} FROM l WHERE {where} ORDER BY l.period, l.row_no"
+        + (f" LIMIT {int(limit)}" if limit else ""), params)
     if not numeric[0]:
         total[0] = "Total"
     return {
@@ -115,15 +121,15 @@ def _detail(con, fields, d, where, params, limit):
         "total": total if d.totals and any(numeric) and count else None, "row_count": count}
 
 
-def _summary(con, fields, d, where, params, limit):
+def _summary(sql, fields, d, where, params, limit):
     groups = [fields[c] for c in d.rows]
     across = fields[d.column] if d.column else None
     keys = groups + ([across] if across else [])
-    measures = [("SUM(" + fields[m.col].sql + ")", fields[m.col].name, "number") if m.agg == "sum"
+    measures = [(_sum(fields[m.col]), fields[m.col].name, "number") if m.agg == "sum"
                 else ("COUNT(*)", "Lines", "count") for m in d.values]
-    data = con.execute(
-        f"SELECT {', '.join([f.sql for f in keys] + [m[0] for m in measures])} {FROM} WHERE {where} "
-        f"GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}", params).fetchall()
+    data = sql.rows(
+        f"SELECT {', '.join([f.sql for f in keys] + [m[0] for m in measures])} FROM l WHERE {where} "
+        f"GROUP BY {', '.join(str(i + 1) for i in range(len(keys)))}", params)
 
     n, width = len(groups), len(measures)
     spread = sorted({r[n] for r in data}, key=_order) if across else [None]
@@ -163,9 +169,8 @@ def _order(value):
     return (value is None, isinstance(value, str), str(value).casefold() if isinstance(value, str) else value or 0)
 
 
-def write_workbook(path, name, d, period_from, period_to, result):
-    book = Writer(path, d.decimals)
+def sheet(name, d, period_from, period_to, result):
+    """A finished report, ready for Excel and the history."""
     periods = period_from if period_from == period_to else f"{period_from} to {period_to}"
-    book.table("Report", result["headers"], result["types"], result["rows"],
-               intro=[name, f"{DATASETS[d.dataset]}, {periods}. Downloaded {db.now().replace('T', ' ')}."], total=result["total"])
-    book.close()
+    intro = [name, f"{DATASETS[d.dataset]}, {periods}. Made {db.now().replace('T', ' ')}."]
+    return Sheet("Report", result["headers"], result["types"], result["rows"], result["total"], d.decimals, intro)

@@ -1,6 +1,6 @@
 # Month-end tagging
 
-Upload the monthly **Flown** and **BS** files, let two rule tables tag the lines, tag the rest by hand, and save the tagged files and reports to Excel for any month.
+Upload the monthly **Flown** and **BS** files, let your steps and rules tag the lines, tag the rest by hand with suggestions from earlier months, and save the tagged files and reports to Excel.
 
 It is a Python program with its own window. The screens are HTML pages inside the app, and they talk to Python directly, so there is no browser, website or sign-in involved.
 
@@ -10,7 +10,7 @@ It is a Python program with its own window. The screens are HTML pages inside th
 2. Download this repository and unzip it.
 3. Windows: double-click `start.bat`. Mac or Linux: run `./start.sh`.
 
-The first start needs the internet to install a few packages, so it takes a little longer. A small black start-up window stays open behind the app; it closes by itself when you close the app.
+The first start needs the internet to install a few packages, so it takes longer than later starts. The first start after an update can be slower too. A small black start-up window stays open behind the app; it closes by itself when you close the app.
 
 On Windows the window uses Microsoft Edge WebView2, which Windows 11 and up-to-date Windows 10 already have. If it is missing, the app says so and tells you what to install.
 
@@ -24,12 +24,13 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 ## Each month
 
-| Step | Page | What happens |
-| --- | --- | --- |
-| 1 | Upload files | Pick the period and both files. Each is checked first; new nominals are listed so you can add them to the list. |
-| 2 | Tag lines | The rules have run. Select what is left and tag it. A line can also be turned into a rule. |
-| 3 | Test run | After changing rules, see what they would change in a month. It is view only. **Rerun** applies the rules to the whole period. |
-| 4 | Periods, Reports | Save the tagged file (upload columns plus the tag columns) or any report. |
+| Page | What you do there |
+| --- | --- |
+| Upload files | Pick the month and both files. Each is checked first; new nominals are listed so you can add them to the list. |
+| Tag lines | Tag what the steps left. Work line by line or in groups, accept suggestions, and search earlier tagging in a separate window. |
+| Test run | After changing rules, see what they would change in a month. It is view only. **Rerun** applies them to the whole month. |
+| Overview, Reports | Save the tagged file (upload columns plus the tag columns) or any report to Excel. |
+| History | Every report and file you generated, and every upload, kept as it was at the time. |
 
 ## How it decides
 
@@ -37,17 +38,19 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 **Nominals.** Each nominal is on the Flown list or the BS list, never both. A file holding the other list's nominals is refused. A new nominal can be added to the list, or let in for this upload only.
 
-**Rules.**
+**Auto tagging steps.** Each file has its own list of steps, on the **Auto tagging** page. They run from top to bottom, and each one only fills in tags that the steps above it left blank. It starts with two, Mapping and Starts with. You can add, reorder, rename, switch off and delete steps.
 
-- Mapping compares columns exactly. Starts with compares the beginning of the text. Capitals and extra spaces do not matter.
-- Each file has its own Mapping and Starts with table. A blank box in a rule means "anything".
-- Mapping runs first; Starts with fills in only what Mapping left blank.
-- If several Mapping lines fit, the one with the most columns filled in wins. For Starts with, the longest text wins. A tie goes to the higher line.
-- Which columns each table compares is set in **Settings > Rule tables**. The form and the Excel template follow it.
+- A step has its own rules, and you choose which columns they compare: *is exactly* or *starts with*. Capitals and extra spaces do not matter. A blank box means "anything".
+- A step can be limited to certain lines, for example only where Nominal is 4010, or only where an earlier step gave a certain tag.
+- If several rules of a step fit a line, the longest "starts with" text wins, then the rule with the most columns filled in, then the higher one.
 
-**Tags made by hand** are never changed by the rules unless you tick the box on Test run. Tags already in an uploaded file are treated the same way.
+**Groups.** Lines share a group when their descriptions are at least a certain percentage alike. The standard percentage is in **Settings > Grouping and suggestions**, and you can change it for one run on the Tag lines page. With *Ignore numbers* on, "REFUND 1234" and "REFUND 5678" count as the same.
 
-**Uploading a month again** replaces it. Tags made by hand are carried over to lines that are exactly the same.
+**Suggestions** come from every line that is already fully tagged, in any month. The percentage is how alike the closest tagged description is, times how often lines like it got the same tags: 96% alike with 3 of 4 lines agreeing gives 72%. A match under another nominal counts for less. Each suggestion shows the line it is based on. Nothing is tagged until you accept it.
+
+**Tags set by a person** (typed or accepted) are never changed by the steps unless you tick the box on Test run. Tags already in an uploaded file are treated the same way.
+
+**Uploading a month again** replaces it. Tags set by a person are carried over to lines that are exactly the same. The earlier upload stays in History.
 
 ## Where the data is
 
@@ -55,15 +58,19 @@ Everything is in the `data` folder, which is not part of the repository. **To ba
 
 ```
 data/
-  tagging.db                         every line, tag, rule, nominal and report
+  tagging.db                             steps, rules, nominals, report set-ups, settings
   periods/2026-11/
-    Flown_2026-11_tagged.xlsx        rewritten shortly after its tags change
-    BS_2026-11_tagged.xlsx
-    originals/                       every file exactly as it was uploaded
-  ui.json                            what was last on screen
+    Flown_20261201-091500-123.parquet    the lines of one upload, with their tags
+    originals/                           every column and row of each file as uploaded
+  generated/                             every report, tagged file and test run you made
+  ui.json                                what was last on screen
 ```
 
-To keep it somewhere else, set `TAGGING_DATA_DIR` before starting. On Windows, add a line like this near the top of `start.bat`:
+The Parquet files can be opened with Power BI, Python or any other tool that reads them. Do not change them while the app is open.
+
+Data from the first version of the app is moved to Parquet by itself the first time you open it. The old database stays in the folder as `tagging_before_parquet.db`, and the old Excel copies are put in `old Excel copies` next to each month.
+
+To keep the folder somewhere else, set `TAGGING_DATA_DIR` before starting. On Windows, add a line like this near the top of `start.bat`:
 
 ```bat
 set TAGGING_DATA_DIR=D:\Finance\Tagging data
@@ -73,19 +80,20 @@ The app opens once per data folder. If it says it is already open, close the oth
 
 ## For developers
 
-[pywebview](https://pywebview.flowrl.com) shows the pages in `app/static` in a native window and gives them a bridge to Python. There is no build step.
+[pywebview](https://pywebview.flowrl.com) shows the pages in `app/static` in native windows and gives them a bridge to Python. There is no build step.
 
 A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api.call` to `Bridge.call` in `app/bridge.py`, which runs the function of that name in `app/actions.py`. To add something, write a function there with `@action` and call it by name.
 
 | File | Holds |
 | --- | --- |
-| `app/__main__.py`, `app/bridge.py`, `app/actions.py` | The window, the bridge, and everything the pages can ask for |
-| `app/defaults.py` | Columns, tag columns, rule tables and reports a new data folder starts with |
-| `app/rules.py`, `app/tagging.py` | Matching, test run, rerun and tagging by hand |
+| `app/__main__.py`, `app/desk.py`, `app/bridge.py`, `app/actions.py` | Starting up, the windows, the bridge, and everything the pages can ask for |
+| `app/defaults.py` | Columns, tag columns, steps, settings and reports a new data folder starts with |
+| `app/store.py`, `app/query.py` | The Parquet files, and SQL over them with DuckDB |
+| `app/rules.py`, `app/tagging.py` | Steps and rules, test run, rerun and tagging by hand |
+| `app/similar.py`, `app/search.py` | Grouping, suggestions and the search window's search |
 | `app/uploads.py`, `app/workbook.py`, `app/values.py` | Checking and importing files, reading and writing Excel, data types |
-| `app/reports.py`, `app/query.py` | Reports and filters |
-| `app/saver.py` | The tagged copies in the data folder |
-| `app/static/` | The pages |
+| `app/reports.py`, `app/generated.py` | Reports, and the history of what was generated |
+| `app/upgrade.py` | Moving a first-version data folder to Parquet |
 
 ```bash
 .venv/bin/pip install -r requirements-dev.txt
@@ -94,3 +102,5 @@ A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api
 ```bash
 .venv/bin/python -m pytest
 ```
+
+The font is [Onest](https://github.com/googlefonts/onest) (SIL Open Font License) and the icons are from [Lucide](https://lucide.dev) (ISC License).

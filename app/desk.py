@@ -1,0 +1,64 @@
+"""The app's windows: the main one, the search window beside it, and the Save as window."""
+import json
+from pathlib import Path
+from urllib.parse import quote
+
+import webview
+
+TITLE = "Month-end tagging"
+PAGES = Path(__file__).parent / "static"
+
+
+class Desk:
+    """What the bridge can ask of the windows. Every method can be called from any thread."""
+
+    def __init__(self):
+        self.main = self.search = None
+
+    def open_main(self, bridge):
+        self._bridge = bridge
+        self.main = webview.create_window(
+            TITLE, str(PAGES / "index.html"), js_api=bridge, width=1440, height=900, min_size=(900, 600),
+            text_select=True, zoomable=True, background_color="#F6F7F9")
+        self.main.events.closed += self._main_closed
+
+    def _main_closed(self):
+        if self.search:
+            self.search.destroy()
+
+    def ask_where(self, name):
+        downloads = Path.home() / "Downloads"
+        chosen = self.main.create_file_dialog(
+            webview.FileDialog.SAVE, directory=str(downloads if downloads.exists() else Path.home()),
+            save_filename=name, file_types=("Excel workbook (*.xlsx)",))
+        return chosen if isinstance(chosen, str) or not chosen else chosen[0]
+
+    def open_search(self, **request):
+        """Open the search window, or give a new search to the one that is already open."""
+        if self.search:
+            self.search.evaluate_js(f"window.searchFor({json.dumps(request)})")
+            self.search.restore()
+            return
+        self.search = webview.create_window(
+            "Search tagged lines", f"{PAGES / 'search.html'}#{quote(json.dumps(request), safe='')}", js_api=self._bridge,
+            width=640, height=720, min_size=(460, 420), on_top=True, **self._beside_main(640), text_select=True, zoomable=True, background_color="#F6F7F9")
+        self.search.events.closed += self._search_closed
+
+    def _beside_main(self, width):
+        """Start at the right edge of the main window, clear of the tick boxes and the tag bar's inputs."""
+        try:
+            return {"x": int(self.main.x + max(0, self.main.width - width - 24)), "y": int(self.main.y + 70)}
+        except (TypeError, ValueError):  # the position is not known on every system
+            return {}
+
+    def _search_closed(self):
+        self.search = None
+
+    def pin_search(self, on):
+        """Keep the search window above the main one, or let it go behind."""
+        if self.search:
+            self.search.on_top = on
+
+    def use_tags(self, dataset, tags):
+        """Put tags found in the search window into the boxes on the Tag lines page."""
+        return self.main.evaluate_js(f"window.useTags({json.dumps({'dataset': dataset, 'tags': tags})})")

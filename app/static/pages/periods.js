@@ -1,40 +1,52 @@
-import { amount, api, confirm, count, fill, h, head, lines, loadMeta, meta, month, note, saveButton, state, toast, when } from "../ui.js";
+import { amount, api, confirm, count, empty, fileName, fill, h, head, icon, iconButton, lines, loadMeta, meta, month, saveButton, splitBar, state, table, toast, when } from "../ui.js";
 
 const go = (page, file, period) => () => { state.file = file; state.period = period; location.hash = `#/${page}`; };
+const upload = (period) => () => { state.uploadPeriod = period; location.hash = "#/upload"; };
 
 export async function render(root) {
   const { periods, activity } = await api("periods");
+  const [latest, ...earlier] = periods;
+  const files = Object.keys(meta.datasets);
+  const remove = (period, file, f) => () => confirm(`Remove ${meta.datasets[file]} for ${month(period)}?`,
+    `Its ${lines(f.lines)} will no longer count in reports. You can still save the file from History.`,
+    "Remove file", async () => { await api("remove_file", { period, dataset: file }); await loadMeta(); toast("File removed."); render(root); }, true);
+
   fill(root,
-    head("Periods", "Every month that has been uploaded. The full data stays in the data folder, so any month can be saved to Excel at any time.",
-      h("a", { class: "button primary", href: "#/upload" }, "Upload files")),
-    periods.length
-      ? periods.map(({ period, files }) => h("section", { class: "panel period" }, h("h2", {}, month(period)),
-        Object.keys(meta.datasets).map((file) => files[file] ? uploaded(root, period, file, files[file]) : missing(period, file))))
-      : h("div", { class: "panel empty stack" }, h("p", {}, "Nothing uploaded yet. Load your rules first if you have them, then upload the month's Flown and BS files."),
-        h("p", { class: "row", style: "justify-content:center" }, h("a", { class: "button", href: "#/rules" }, "Set up rules"), h("a", { class: "button primary", href: "#/upload" }, "Upload files"))),
-    activity.length > 0 && h("section", { class: "stack tight" }, h("h2", {}, "Recent activity"),
+    head(latest ? month(latest.period) : "Overview", latest ? "The latest month, and what is left to do." : null,
+      h("a", { class: "button primary", href: "#/upload" }, icon("upload"), "Upload files")),
+    !latest && empty(h("h2", {}, "Start with your rules, then the first month"),
+      h("p", {}, "Load the Mapping and Starts with rules, then upload the month's Flown and BS files. The app tags what it can and leaves you the rest."),
+      h("div", { class: "row" }, h("a", { class: "button", href: "#/rules" }, icon("steps"), "Set up auto tagging"), h("a", { class: "button primary", href: "#/upload" }, icon("upload"), "Upload files"))),
+    latest && h("div", { class: "month" }, files.map((file) => latest.files[file]
+      ? card(latest.period, file, latest.files[file], remove(latest.period, file, latest.files[file]))
+      : h("section", { class: "panel month-file", "data-file": file }, h("div", {}, fileName(file)),
+        h("p", { class: "muted" }, `The ${meta.datasets[file]} file for ${month(latest.period)} has not been uploaded yet.`),
+        h("div", {}, h("button", { class: "primary", onclick: upload(latest.period) }, icon("upload"), `Upload ${meta.datasets[file]}`))))),
+    earlier.length > 0 && [h("h2", {}, "Earlier months"), table([
+      { name: "Month", cell: (r) => h("strong", {}, month(r.period)) }, { name: "File", cell: (r) => fileName(r.file) },
+      { name: "Lines", dtype: "count", cell: (r) => (r.f ? count(r.f.lines) : "") }, { name: "Accounted value", dtype: "number", cell: (r) => (r.f ? amount(r.f.value) : "") },
+      { name: "Progress", cell: (r) => r.f && h("div", { "data-file": r.file }, splitBar(r.f, true)) },
+      { name: "Still to tag", dtype: "count", cell: (r) => (r.f ? count(r.f.to_tag) : "") },
+      { name: "", actions: true, cell: (r) => r.f ? h("div", { class: "row-actions", "data-file": r.file },
+        h("button", { class: "quiet little", onclick: go("lines", r.file, r.period) }, r.f.to_tag ? "Tag lines" : "View lines"),
+        saveButton("Save to Excel", "save_tagged", { period: r.period, dataset: r.file }, { class: "quiet little" }),
+        iconButton("trash", `Remove ${meta.datasets[r.file]} for ${month(r.period)}`, remove(r.period, r.file, r.f), "quiet little square danger"))
+        : h("div", { class: "row-actions", "data-file": r.file }, h("button", { class: "quiet little", onclick: upload(r.period) }, "Upload")) },
+    ], earlier.flatMap((p) => files.map((file) => ({ period: p.period, file, f: p.files[file] }))))],
+    activity.length > 0 && h("section", { class: "panel stack" }, h("h2", {}, "Recent activity"),
       h("ul", { class: "activity small" }, activity.map((a) => h("li", {}, h("span", { class: "muted" }, when(a.at)), h("span", {}, a.text))))));
 }
 
-const missing = (period, file) => h("div", { class: "period-file", "data-file": file },
-  h("div", { class: "row" }, h("span", { class: "file-name" }, meta.datasets[file]), h("span", { class: "muted" }, "Not uploaded yet")),
-  h("div", {}, h("button", { onclick: () => { state.uploadPeriod = period; location.hash = "#/upload"; } }, `Upload ${meta.datasets[file]}`)));
-
-function uploaded(root, period, file, f) {
-  const done = f.lines - f.to_tag;
-  return h("div", { class: "period-file", "data-file": file },
-    h("div", { class: "row spread" },
-      h("div", { class: "row" }, h("span", { class: "file-name" }, meta.datasets[file]), h("strong", {}, lines(f.lines))),
-      h("span", { class: "num", title: "Accounted value" }, amount(f.value))),
-    h("div", { class: "bar", role: "img", "aria-label": `${count(done)} of ${count(f.lines)} tagged` }, h("i", { style: `width:${(done / f.lines) * 100}%` })),
-    h("div", { class: "small" }, f.to_tag ? `${count(f.to_tag)} still to tag` : "All tagged",
-      h("span", { class: "muted" }, ` · ${f.filename}, uploaded ${when(f.uploaded_at)}`)),
-    f.problem && note("warn", f.problem),
+function card(period, file, f, remove) {
+  return h("section", { class: "panel month-file", "data-file": file },
+    h("div", { class: "row spread" }, fileName(file), iconButton("trash", `Remove ${meta.datasets[file]} for ${month(period)}`, remove, "quiet little square danger")),
+    h("p", { class: "left-to-do" }, f.to_tag ? count(f.to_tag) : "Done", h("small", {}, f.to_tag ? `of ${lines(f.lines)} still to tag` : `all ${lines(f.lines)} are tagged`)),
+    splitBar(f),
+    h("div", { class: "legend" }, [["auto", "Automatic", f.auto], ["person", "By hand", f.person], ["open", "Still to tag", f.to_tag]].map(([k, name, n]) =>
+      h("span", {}, h("i", { class: k }), name, h("b", {}, count(n))))),
+    h("dl", { class: "facts small" }, [["Accounted value", amount(f.value)], ["File", `${f.filename}, uploaded ${when(f.uploaded_at)}`]].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
     h("div", { class: "row" },
-      h("button", { class: f.to_tag ? "primary" : "", onclick: go("lines", file, period) }, f.to_tag ? "Tag lines" : "View lines"),
-      saveButton("Save tagged file", "save_tagged", { period, dataset: file }),
-      saveButton("Original", "save_original", { period, dataset: file }, { class: "link" }),
-      h("button", { class: "link danger", onclick: () => confirm(`Remove ${meta.datasets[file]} for ${month(period)}?`,
-        `Its ${lines(f.lines)} will no longer count in reports. The original file and the last tagged copy stay in the data folder.`,
-        "Remove file", async () => { await api("remove_file", { period, dataset: file }); await loadMeta(); toast("File removed."); render(root); }, true) }, "Remove")));
+      h("button", { class: "primary", onclick: go("lines", file, period) }, icon("tag"), f.to_tag ? "Tag lines" : "View lines"),
+      h("button", { onclick: go("testrun", file, period) }, icon("test"), "Test run"),
+      saveButton([icon("save"), "Save to Excel"], "save_tagged", { period, dataset: file })));
 }

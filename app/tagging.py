@@ -1,146 +1,176 @@
-"""Applying the rules to a period, comparing without saving (test run), and tagging by hand."""
-from collections import Counter
+"""Running the steps over a period, comparing without saving (test run), and tagging by hand."""
+from dataclasses import dataclass
 
-from . import db
+import pyarrow as pa
+
+from . import db, rules, store
 from .db import UserError, source_key
 from .defaults import VALUE
-from .query import FROM, Fields
-from .rules import RuleTable
+from .query import Fields, Sql, lines_of
 from .values import to_text
 
-KEPT = ("manual", "file")  # set by a person or in the uploaded file; a rerun leaves these alone
+KEPT = ("manual", "suggestion", "file")  # set or accepted by a person, or in the uploaded file; a rerun leaves these alone
 
 
-def plan(con, batch, overwrite=False, only=None):
-    """Compare every line's saved tags with what the rules give now (or just the line ids in `only`).
+@dataclass
+class Change:
+    at: int         # position of the line in the table
+    tag: str
+    old: str | None
+    new: str | None
+    source: str | None
+    kind: str       # new, changed, removed, kept, or same (only the source differs)
+    rule: str | None
 
-    Yields (line, changes, rule ids) for lines where something differs. A change is
-    (tag column, old, new, new source, kind). Both the test run and the rerun use this,
-    so a rerun does exactly what the test run showed.
+
+def run_steps(con, dataset, table, overwrite=False, only=None):
+    """Work out every tag again from the steps, in order. Returns (new table, changes); saves nothing.
+
+    A later step only fills what earlier steps left blank. The test run and the rerun both use this,
+    so a rerun does exactly what the test run showed. `only` limits it to these row numbers.
     """
-    dataset = batch["dataset"]
-    mapping, starts = RuleTable(con, dataset, "mapping"), RuleTable(con, dataset, "starts_with")
+    steps = rules.load_steps(con, dataset)
     tags = [t["key"] for t in db.tag_columns(con, dataset)]
-    columns = [c["key"] for c in db.upload_columns(con)]
-    wanted = ["id", "row_no", "mapping_rule_id", "starts_rule_id", *columns, *tags, *map(source_key, tags)]
-    for line in con.execute(
-            f"SELECT {', '.join(wanted)} FROM lines WHERE batch_id = ? ORDER BY row_no", (batch["id"],)).fetchall():
-        if only is not None and line["id"] not in only:
+    values = {t: store.values(table, t) for t in tags}
+    sources = {t: store.values(table, source_key(t)) for t in tags}
+    lines = {c: store.values(table, c) for s in steps for c in s.cols if c not in values}
+    changes = []
+    for at, row_no in enumerate(table.column("row_no").to_pylist()):
+        if only is not None and row_no not in only:
             continue
-        m = mapping.best(line)
-        # Starts with only fills what Mapping left blank.
-        s = starts.best(line) if m is None or any(t not in m["tags"] for t in tags) else None
-        changes, sources = [], set()
+        kept = {t: values[t][at] for t in tags if sources[t][at] in KEPT}
+        given = {}  # tag -> (value, step, rule)
+
+        def get(col):
+            if col not in values:
+                return lines[col][at]
+            ruled = given[col][0] if col in given else None
+            return (ruled or kept.get(col)) if overwrite else (kept.get(col) or ruled)
+
+        for step in steps:
+            if len(given) == len(tags):
+                break
+            rule = step.best(get)
+            if rule:
+                for t, value in rule["tags"].items():
+                    if t in values:
+                        given.setdefault(t, (value, step, rule))
         for t in tags:
-            old, old_source = line[t], line[source_key(t)]
-            if m and t in m["tags"]:
-                new, source = m["tags"][t], "mapping"
-            elif s and t in s["tags"]:
-                new, source = s["tags"][t], "starts_with"
-            else:
-                new, source = None, None
-            if old_source in KEPT:
-                if new is None or new == old or not overwrite:
-                    if new is not None and new != old:
-                        changes.append((t, old, new, source, "kept"))
+            old, old_source = values[t][at], sources[t][at]
+            new, step, rule = given.get(t, (None, None, None))
+            source = f"step:{step.id}" if step else None
+            if t in kept:
+                if new is None or new == old:
                     continue
-                changes.append((t, old, new, source, "changed"))
+                kind = "changed" if overwrite else "kept"
             elif old != new:
-                changes.append((t, old, new, source, "new" if old is None else "removed" if new is None else "changed"))
+                kind = "new" if old is None else "removed" if new is None else "changed"
             elif old_source != source:
-                changes.append((t, old, new, source, "same"))
-            if source:
-                sources.add(source)
-        rule_ids = (m["id"] if "mapping" in sources else None, s["id"] if "starts_with" in sources else None)
-        if changes or rule_ids != (line["mapping_rule_id"], line["starts_rule_id"]):
-            yield line, changes, rule_ids, (m, s)
+                kind = "same"
+            else:
+                continue
+            changes.append(Change(at, t, old, new, source, kind, f"{step.name}, line {rule['line_no']}" if step else None))
+    for c in changes:
+        if c.kind != "kept":
+            values[c.tag][c.at], sources[c.tag][c.at] = c.new, c.source
+    return _with_tags(table, values, sources), changes
+
+
+def _with_tags(table, values, sources):
+    for t in values:
+        table = store.with_column(table, t, pa.array(values[t], pa.string()))
+        table = store.with_column(table, source_key(t), pa.array(sources[t], pa.string()))
+    return table
+
+
+def _count_lines(changes):
+    lines = {kind: len({c.at for c in changes if c.kind == kind}) for kind in ("new", "changed", "removed", "kept")}
+    return lines
 
 
 def rerun(con, batch, overwrite=False, only=None):
-    """Save what the rules give. Returns how many lines changed, by kind."""
-    tags = [t["key"] for t in db.tag_columns(con, batch["dataset"])]
-    counts, updates = Counter(), []
-    for line, changes, rule_ids, _ in plan(con, batch, overwrite, only):
-        values = {}
-        for t in tags:
-            values[t], values[source_key(t)] = line[t], line[source_key(t)]
-        for t, _, new, source, kind in changes:
-            if kind != "kept":
-                values[t], values[source_key(t)] = new, source
-        for kind in {c[4] for c in changes}:
-            counts[kind] += 1
-        updates.append((*values.values(), *rule_ids, line["id"]))
-    names = [n for t in tags for n in (t, source_key(t))]
-    con.executemany(
-        f"UPDATE lines SET {', '.join(n + ' = ?' for n in names)}, mapping_rule_id = ?, starts_rule_id = ? WHERE id = ?",
-        updates)
-    if updates:
-        db.touch(con, batch["id"])
-    return {k: counts[k] for k in ("new", "changed", "removed", "kept")}
+    """Save what the steps give. Returns how many lines changed, by kind."""
+    table, changes = run_steps(con, batch["dataset"], store.load(batch), overwrite, only)
+    if any(c.kind != "kept" for c in changes):
+        store.save(con, batch, table)
+    return _count_lines(changes)
 
 
 def test_run(con, batch, overwrite=False):
     """What a rerun would change. Nothing is saved."""
     names = {t["key"]: t["name"] for t in db.tag_columns(con, batch["dataset"])}
-    counts, groups, lines = Counter(), {}, []
-    for line, changes, _, (m, s) in plan(con, batch, overwrite):
-        changes = [c for c in changes if c[4] != "same"]
-        for kind in {c[4] for c in changes}:
-            counts[kind] += 1
-        for t, old, new, source, kind in changes:
-            rule = {"mapping": m, "starts_with": s}.get(source)
-            label = f"{'Mapping' if source == 'mapping' else 'Starts with'} line {rule['line_no']}" if rule else None
-            g = groups.setdefault((kind, names[t], old, new, label), [0, 0.0])
-            g[0] += 1
-            g[1] += line[VALUE] or 0
-            lines.append((kind, names[t], old, new, label, line))
+    table = store.load(batch)
+    changes = [c for c in run_steps(con, batch["dataset"], table, overwrite)[1] if c.kind != "same"]
+    amounts, groups = store.values(table, VALUE), {}
+    for c in changes:
+        g = groups.setdefault((c.kind, names[c.tag], c.old, c.new, c.rule), [0, 0.0])
+        g[0] += 1
+        g[1] += amounts[c.at] or 0
     return {
         "lines_checked": batch["line_count"],
-        "counts": {k: counts[k] for k in ("new", "changed", "removed", "kept")},
+        "counts": _count_lines(changes),
         "groups": [
             dict(zip(("kind", "column", "old", "new", "rule"), key), lines=n, value=v)
             for key, (n, v) in sorted(groups.items(), key=lambda g: -g[1][0])],
-        "differences": lines,
+        "changes": changes, "names": names, "table": table,
     }
 
 
-def _selection(fields, batch, ids, filters, search):
+# ---------------------------------------------------------------- by hand
+
+def chosen_rows(con, batch, expected, ids=None, filters=None, search=None):
+    """The row numbers a person has selected: `ids`, or everything the filters match."""
     if ids is not None:
         if not ids:
             raise UserError("Select at least one line first.")
-        return f"l.batch_id = ? AND l.id IN ({','.join('?' * len(ids))})", [batch["id"], *ids]
-    where, params = fields.where(filters, search)
-    return f"l.batch_id = ? AND {where}", [batch["id"], *params]
-
-
-def _selected_ids(con, batch, ids, filters, search, expected):
-    where, params = _selection(Fields(con, batch["dataset"]), batch, ids, filters, search)
-    found = [r[0] for r in con.execute(f"SELECT l.id {FROM} WHERE {where}", params)]
+        found = set(ids) & set(store.load(batch).column("row_no").to_pylist())
+    else:
+        where, params = Fields(con, batch["dataset"]).where(filters, search)
+        with Sql(l=lines_of(con, batch["dataset"], [batch])) as sql:
+            found = {r[0] for r in sql.rows(f"SELECT l.row_no FROM l WHERE {where}", params)}
     if len(found) != expected:
         raise UserError(f"The list has changed: {len(found)} lines now match instead of {expected}. Check it and try again.")
     return found
 
 
-def tag_by_hand(con, batch, values, expected, ids=None, filters=None, search=None):
+def set_tags(con, batch, per_row, source, only_blank=False):
+    """Put tags on lines: {row number: {tag column: value}}. Returns how many lines changed."""
+    table = store.load(batch)
+    tags = [t["key"] for t in db.tag_columns(con, batch["dataset"])]
+    values = {t: store.values(table, t) for t in tags}
+    sources = {t: store.values(table, source_key(t)) for t in tags}
+    changed = 0
+    for at, row_no in enumerate(table.column("row_no").to_pylist()):
+        touched = False
+        for t, value in (per_row.get(row_no) or {}).items():
+            if t in values and value and not (only_blank and values[t][at] is not None):
+                values[t][at], sources[t][at], touched = value, source, True
+        changed += touched
+    if changed:
+        store.save(con, batch, _with_tags(table, values, sources))
+    return changed
+
+
+def tag_by_hand(con, batch, values, **selection):
     allowed = {t["key"] for t in db.tag_columns(con, batch["dataset"])}
     values = {k: to_text(v) for k, v in values.items() if k in allowed and to_text(v)}
     if not values:
         raise UserError("Fill in at least one tag.")
-    found = _selected_ids(con, batch, ids, filters, search, expected)
-    sets = ", ".join(f"{k} = ?, {source_key(k)} = 'manual'" for k in values)
-    con.executemany(f"UPDATE lines SET {sets} WHERE id = ?", [(*values.values(), i) for i in found])
-    db.touch(con, batch["id"])
-    return len(found)
+    return set_tags(con, batch, dict.fromkeys(chosen_rows(con, batch, **selection), values), "manual")
 
 
-def reset_to_rules(con, batch, expected, ids=None, filters=None, search=None):
-    """Drop hand-made and uploaded tags on the selected lines, then let the rules tag them again."""
-    found = _selected_ids(con, batch, ids, filters, search, expected)
+def reset_to_rules(con, batch, **selection):
+    """Drop hand-made, accepted and uploaded tags on the selected lines, then let the steps tag them again."""
+    found = chosen_rows(con, batch, **selection)
+    table = store.load(batch)
     tags = [t["key"] for t in db.tag_columns(con, batch["dataset"])]
-    for t in tags:
-        con.executemany(
-            f"UPDATE lines SET {t} = NULL, {source_key(t)} = NULL WHERE id = ? AND {source_key(t)} IN ('manual', 'file')",
-            [(i,) for i in found])
-    db.touch(con, batch["id"])
-    rerun(con, batch, only=set(found))
+    values = {t: store.values(table, t) for t in tags}
+    sources = {t: store.values(table, source_key(t)) for t in tags}
+    for at, row_no in enumerate(table.column("row_no").to_pylist()):
+        if row_no in found:
+            for t in tags:
+                if sources[t][at] in KEPT:
+                    values[t][at] = sources[t][at] = None
+    table, _ = run_steps(con, batch["dataset"], _with_tags(table, values, sources), only=found)
+    store.save(con, batch, table)
     return len(found)

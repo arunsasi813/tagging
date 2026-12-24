@@ -1,4 +1,4 @@
-import { api, busy, choice, confirm, count, errorNote, fieldsOf, filterEditor, fill, h, head, isNumber, meta, month, noPeriods, note, saveButton, select, show, state, table, tagsOf, toast } from "../ui.js";
+import { api, busy, choice, confirm, count, empty, errorNote, fieldsOf, fileName, fill, filterEditor, h, head, icon, iconButton, meta, month, noPeriods, note, resultTable, saveButton, select, state, tagsOf, toast } from "../ui.js";
 
 const VALUE = "c_accounted_value_sum";
 const blank = () => ({ dataset: state.file || "flown", type: "summary", rows: [tagsOf(state.file || "flown")[0].key], column: null, values: [{ col: VALUE, agg: "sum" }], columns: ["c_nominal", "c_description", VALUE], filters: [], totals: true, decimals: 2 });
@@ -9,28 +9,30 @@ export async function render(root) {
   if (!periods.length) return fill(root, head("Reports"), noPeriods());
   if (!periods.includes(state.reportFrom)) state.reportFrom = periods[0];
   if (!periods.includes(state.reportTo)) state.reportTo = periods.at(-1);
-  const list = h("div", { class: "report-list" }), view = h("div", { class: "stack" });
+  const list = h("div", { class: "list" }), view = h("div", { class: "stack" });
   const main = document.getElementById("main");
   let current = reports.find((r) => r.id === state.report) || reports[0];
 
   const drawList = () => fill(list, reports.map((r) => h("button", { "aria-current": r === current ? "true" : null, onclick: () => open(r) }, r.name)),
-    h("button", { class: "link", onclick: () => editor({ name: "", definition: blank() }) }, "New report"));
+    h("button", { class: "quiet", onclick: () => editor({ name: "", definition: blank() }) }, icon("plus", 16), "New report"));
 
   function open(report) {
     current = report; state.report = report?.id; drawList();
-    if (!report) return fill(view, h("div", { class: "panel empty" }, "No reports. Make a new one to get started."));
+    if (!report) return fill(view, empty(h("p", {}, "No reports. Make a new one to get started.")));
     main.dataset.file = report.definition.dataset;
     const result = h("div", { class: "stack" });
     const pick = (key, label) => h("label", { class: "row" }, label, select(periods.map((p) => [p, month(p)]), state[key], { onchange: (e) => { state[key] = e.target.value; load(); } }));
+    const what = () => ({ report_id: report.id, period_from: state.reportFrom, period_to: state.reportTo });
     const load = () => run(report.definition, result);
     fill(view,
-      h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", {}, report.name), h("span", { class: "file-name" }, meta.datasets[report.definition.dataset])),
-        h("div", { class: "row" }, h("button", { onclick: () => editor(report) }, "Edit report"),
-          h("button", { onclick: () => editor({ name: `${report.name} copy`, definition: report.definition }) }, "Duplicate"),
-          h("button", { class: "danger", onclick: () => confirm(`Delete ${report.name}?`, "Only the report set-up is deleted. The data stays.", "Delete report",
-            async () => { await api("delete_report", { report_id: report.id }); state.report = null; render(root); }, true) }, "Delete"))),
+      h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", {}, report.name), fileName(report.definition.dataset)),
+        h("div", { class: "row" }, h("button", { onclick: () => editor(report) }, icon("edit", 16), "Edit"),
+          iconButton("copy", "Duplicate this report", () => editor({ name: `${report.name} copy`, definition: report.definition })),
+          iconButton("trash", "Delete this report", () => confirm(`Delete ${report.name}?`, "Only the report set-up is deleted. The data stays.", "Delete report",
+            async () => { await api("delete_report", { report_id: report.id }); state.report = null; render(root); }, true), "quiet square danger"))),
       h("div", { class: "row spread" }, h("div", { class: "row" }, pick("reportFrom", "From"), pick("reportTo", "to")),
-        saveButton("Save to Excel", "save_report_workbook", () => ({ report_id: report.id, period_from: state.reportFrom, period_to: state.reportTo }), { class: "primary" })),
+        h("div", { class: "row" }, h("button", { title: "Add this report to History as it is now", onclick: (e) => busy(e.currentTarget, "Keeping…", async () => { await api("keep_report", what()); toast("Kept in History."); }) }, icon("keep", 16), "Keep a copy"),
+          saveButton([icon("save", 16), "Save to Excel"], "save_report_workbook", what, { class: "primary" }))),
       result);
     load();
   }
@@ -43,7 +45,7 @@ export async function render(root) {
       main.dataset.file = d.dataset;
       const fields = fieldsOf(d.dataset), named = Object.fromEntries(fields.map((f) => [f.key, f.name]));
       const chips = (label, keys, options, onchange) => h("div", { class: "field stack tight" }, h("h3", {}, label), h("div", { class: "chips" },
-        keys.map((k, i) => h("span", { class: "chip" }, named[k] || k, h("button", { type: "button", "aria-label": `Remove ${named[k]}`, onclick: () => { onchange(keys.filter((_, j) => j !== i)); draw(); } }, "×"))),
+        keys.map((k, i) => h("span", { class: "chip" }, named[k] || k, h("button", { type: "button", "aria-label": `Remove ${named[k]}`, onclick: () => { onchange(keys.filter((_, j) => j !== i)); draw(); } }, icon("close", 14)))),
         select([["", "Add a column…"], ...options.filter((f) => !keys.includes(f.key)).map((f) => [f.key, f.name])], "", { "aria-label": `${label}: add a column`, onchange: (e) => { onchange([...keys, e.target.value]); draw(); } })));
       const hasCount = d.values.some((v) => v.agg === "count"), sums = d.values.filter((v) => v.agg === "sum").map((v) => v.col);
       const setValues = (keys, withCount) => { d.values = [...keys.map((col) => ({ col, agg: "sum" })), ...(withCount ? [{ col: "", agg: "count" }] : [])]; };
@@ -69,14 +71,14 @@ export async function render(root) {
             const id = await api("save_report", { name: name.value, definition: d, report_id: report.id ?? null });
             state.report = id; toast("Report saved."); await render(root);
           }) }, "Save report"),
-          h("button", { onclick: () => run(d, preview) }, "Preview"), h("button", { class: "link", onclick: () => open(report.id ? report : reports[0]) }, "Cancel")));
+          h("button", { onclick: () => run(d, preview) }, "Preview"), h("button", { class: "quiet", onclick: () => open(report.id ? report : reports[0]) }, "Cancel")));
     }
     draw();
     fill(view, h("h2", {}, report.id ? "Edit report" : "New report"), h("div", { class: "panel" }, form), preview);
     name.focus();
   }
 
-  fill(root, head("Reports", "Totals and lists from every uploaded month. Change any of these, or make your own."), h("div", { class: "report-page" }, list, view));
+  fill(root, head("Reports", "Totals and lists from every uploaded month. What you save to Excel is also kept in History."), h("div", { class: "beside" }, list, view));
   open(current);
 }
 
@@ -88,9 +90,6 @@ async function run(definition, into) {
   try { r = await api("run_report", { definition, period_from: state.reportFrom, period_to: state.reportTo }); }
   catch (e) { if (mine === asked) fill(into, errorNote(e)); return; }
   if (mine !== asked) return;
-  const tags = new Set(tagsOf(definition.dataset).map((t) => t.name));
-  const columns = r.headers.map((name, i) => ({ name: /^\d{4}-\d\d$/.test(name) ? month(name) : name, dtype: r.types[i], tag: tags.has(name),
-    cell: (row) => (definition.type === "summary" && isNumber(r.types[i]) && row[i] == null ? "–" : /^\d{4}-\d\d$/.test(row[i]) ? month(row[i]) : show(row[i], r.types[i], definition.decimals)) }));
   fill(into, r.row_count > r.rows.length && note("", `Showing the first ${count(r.rows.length)} of ${count(r.row_count)} rows. The Excel file has them all, and the totals below cover them all.`),
-    table(columns, r.rows, { total: r.total, decimals: definition.decimals, empty: "No lines for these months and filters." }));
+    resultTable(r, { ...definition, summary: definition.type === "summary" }));
 }

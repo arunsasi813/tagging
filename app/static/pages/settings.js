@@ -1,13 +1,12 @@
-import { api, busy, choice, count, confirm, errorNote, fill, h, head, loadMeta, meta, select, table, tagsOf, toast } from "../ui.js";
+import { api, applyTheme, busy, choice, confirm, count, fileName, fill, h, head, iconButton, loadMeta, meta, select, state, table, tagsOf, toast } from "../ui.js";
 
-const TABS = [["nominals", "Nominals"], ["columns", "File columns"], ["tags", "Tag columns"], ["layout", "Rule tables"], ["folder", "Data folder"]];
-const KINDS = { mapping: "Mapping", starts_with: "Starts with" };
+const TABS = [["nominals", "Nominals"], ["columns", "File columns"], ["tags", "Tag columns"], ["similar", "Grouping and suggestions"], ["folder", "Data folder"], ["look", "Appearance"]];
 let tab = "nominals";
 
 export async function render(root) {
   const body = h("div", { class: "stack" });
   fill(root, head("Settings"), h("div", {}, choice("Section", TABS, tab, (t) => { tab = t; render(root); })), body);
-  await { nominals, columns, tags, layout, folder }[tab](body);
+  await { nominals, columns, tags, similar, folder, look }[tab](body);
 }
 
 async function nominals(body) {
@@ -19,7 +18,7 @@ async function nominals(body) {
       const remove = h("button", { class: "danger", disabled: true, onclick: () => confirm(`Remove ${picked.size} from the ${name} list?`, "Saved lines are not changed. The app will ask about these nominals the next time they are in a file.", "Remove nominals",
         async () => { await api("remove_nominals", { nominals: [...picked] }); reload(); }, true) }, "Remove ticked");
       return h("section", { class: "panel stack", "data-file": file },
-        h("div", { class: "row spread" }, h("div", { class: "row" }, h("span", { class: "file-name" }, name), `${count(all.length)} ${all.length === 1 ? "nominal" : "nominals"}`), remove),
+        h("div", { class: "row spread" }, h("div", { class: "row" }, fileName(file), `${count(all.length)} ${all.length === 1 ? "nominal" : "nominals"}`), remove),
         table([
           { name: "", cell: (n) => h("input", { type: "checkbox", "aria-label": `Tick ${n.nominal}`, onchange: (e) => { e.target.checked ? picked.add(n.nominal) : picked.delete(n.nominal); remove.disabled = !picked.size; } }) },
           { name: "Nominal", cell: (n) => n.nominal }, { name: "Added", cell: (n) => n.added_at.slice(0, 10) },
@@ -45,8 +44,8 @@ async function columns(body) {
       { name: "Column in the file", cell: (c) => h("input", { value: c.name, "aria-label": `Name of ${c.name}`, size: 28, onchange: save(c, (el) => ({ name: el.value })) }) },
       { name: "Data type", cell: (c) => select(types, c.dtype, { "aria-label": `Data type of ${c.name}`, onchange: save(c, (el) => ({ dtype: el.value })) }) },
       { name: "Must be in the file", cell: (c) => h("input", { type: "checkbox", "aria-label": `${c.name} must be in the file`, checked: Boolean(c.required), disabled: meta.core_columns.includes(c.key), onchange: save(c, (el) => ({ required: el.checked })) }) },
-      { name: "", cell: (c) => !meta.core_columns.includes(c.key) && h("button", { class: "link danger", onclick: () => confirm(`Remove ${c.name}?`, "The column will no longer be read from the files.", "Remove column",
-        async () => { await api("delete_column", { key: c.key }); reload(); }, true) }, "Remove") },
+      { name: "", actions: true, cell: (c) => !meta.core_columns.includes(c.key) && iconButton("trash", `Remove ${c.name}`, () => confirm(`Remove ${c.name}?`, "The column will no longer be read from the files.", "Remove column",
+        async () => { await api("delete_column", { key: c.key }); reload(); }, true), "quiet little square danger") },
     ], meta.columns),
     h("div", { class: "row" }, name, dtype, h("button", { class: "primary", onclick: (e) => busy(e.currentTarget, "Adding…", async () => {
       await api("add_column", { name: name.value, dtype: dtype.value }); toast(`${name.value} added.`); reload(); }) }, "Add column")));
@@ -54,7 +53,7 @@ async function columns(body) {
 
 async function tags(body) {
   fill(body, h("p", { class: "muted" }, "The columns added to each file. A line counts as tagged once every ticked column is filled in."),
-    h("div", { class: "two" }, Object.entries(meta.datasets).map(([file, name]) => h("section", { class: "panel stack", "data-file": file }, h("div", {}, h("span", { class: "file-name" }, name)),
+    h("div", { class: "two" }, Object.keys(meta.datasets).map((file) => h("section", { class: "panel stack", "data-file": file }, h("div", {}, fileName(file)),
       tagsOf(file).map((t) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: Boolean(t.required), onchange: async (e) => {
         try { await api("set_tag_required", { key: t.key, required: e.target.checked }); toast(`${t.name} is now ${e.target.checked ? "needed on every line" : "optional"}.`); }
         catch (error) { toast(error.message, true); }
@@ -62,29 +61,35 @@ async function tags(body) {
       } }), `${t.name} is needed on every line`))))));
 }
 
-async function layout(body) {
-  const ops = [["equals", "is exactly"], ["starts_with", "starts with"]];
-  fill(body, h("p", { class: "muted" }, "Which file columns each rule table compares. The entry form and the Excel template follow this."),
-    Object.entries(meta.datasets).map(([file, name]) => h("div", { class: "two", "data-file": file }, Object.entries(KINDS).map(([kind, title]) => {
-      let cols = meta.layout[file][kind].map(({ col, op }) => ({ col, op }));
-      const rows = h("div", { class: "stack tight" }), message = h("div", {});
-      const draw = () => fill(rows, cols.map((c, i) => h("div", { class: "row" },
-        select(meta.columns.map((m) => [m.key, m.name]), c.col, { "aria-label": "Column", onchange: (e) => { c.col = e.target.value; } }),
-        select(ops, c.op, { "aria-label": "Comparison", onchange: (e) => { c.op = e.target.value; } }),
-        h("button", { class: "link danger", onclick: () => { cols = cols.filter((_, j) => j !== i); draw(); } }, "Remove"))));
-      draw();
-      return h("section", { class: "panel stack" }, h("div", { class: "row" }, h("span", { class: "file-name" }, name), h("h2", {}, title)), rows, message,
-        h("div", { class: "row" }, h("button", { onclick: () => { cols.push({ col: meta.columns.find((m) => !cols.some((c) => c.col === m.key)).key, op: "equals" }); draw(); } }, "Add column"),
-          h("button", { class: "primary", onclick: (e) => busy(e.currentTarget, "Saving…", async () => {
-            try { await api("set_layout", { dataset: file, kind, columns: cols }); await loadMeta(); fill(message); toast(`${name} ${title} table saved.`); }
-            catch (error) { fill(message, errorNote(error)); }
-          }) }, "Save table")));
-    }))));
+async function similar(body) {
+  const o = meta.options;
+  const save = (name, value) => async () => {
+    try { await api("save_options", { changes: { [name]: value() } }); toast("Setting saved."); }
+    catch (e) { toast(e.message, true); }
+    await loadMeta(); similar(body);
+  };
+  const percent = (name, min) => { const el = h("input", { type: "number", class: "percent", min, max: 100, value: o[name], onchange: save(name, () => Math.round(+el.value)) }); return h("span", { class: "row nowrap" }, el, "%"); };
+  const numbers = h("input", { type: "checkbox", checked: o.ignore_numbers, onchange: save("ignore_numbers", () => numbers.checked) });
+  fill(body, h("div", { class: "two" },
+    h("section", { class: "panel stack" }, h("h2", {}, "Grouping"),
+      h("label", { class: "field" }, "Descriptions share a group when they are at least this alike", percent("group_percent", 50)),
+      h("p", { class: "small muted" }, "100% puts only identical wording together. Lower numbers make fewer, larger groups. You can still change it for one run on the Tag lines page."),
+      h("label", { class: "check" }, numbers, h("span", {}, "Ignore numbers, so “REFUND 1234” and “REFUND 5678” count as the same"))),
+    h("section", { class: "panel stack" }, h("h2", {}, "Suggested tags"),
+      h("label", { class: "field" }, "Show a suggestion from", percent("suggest_percent", 1)),
+      h("label", { class: "field" }, "“Accept all” starts at", percent("accept_percent", 50)),
+      h("p", { class: "small muted" }, "A suggestion's percentage is how alike the closest tagged description is, times how often lines like it got the same tag. For example, 96% alike and 3 of 4 lines agreeing gives 72%. A match under another nominal counts for less."))));
 }
 
 async function folder(body) {
   fill(body, h("section", { class: "panel stack" }, h("h2", {}, "Where everything is kept"), h("p", {}, h("code", {}, meta.data_dir)),
-    h("dl", { class: "facts" }, [["tagging.db", "Every line of every month, the tags, the rules, nominals and reports"], ["periods / month", "A tagged Excel copy of each file, rewritten shortly after its tags change"], ["periods / month / originals", "Every file exactly as it was uploaded"]]
+    h("dl", { class: "facts" }, [["periods / month", "The lines of each upload with their tags, one Parquet file per upload"], ["periods / month / originals", "Every column and row of each file as it was uploaded, in Parquet"],
+      ["generated", "Every report, tagged file and test run you made, in Parquet"], ["tagging.db", "Steps, rules, nominals, report set-ups and settings"]]
       .map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
     h("p", { class: "muted" }, "To make a backup, close the app and copy the whole folder. To keep it somewhere else, set TAGGING_DATA_DIR before starting the app; the README shows how.")));
+}
+
+async function look(body) {
+  fill(body, h("section", { class: "panel stack" }, h("h2", {}, "Colours"),
+    choice("Colours", [["system", "Same as this computer"], ["light", "Light"], ["dark", "Dark"]], state.theme || "system", (theme) => { state.theme = theme; applyTheme(); look(body); })));
 }

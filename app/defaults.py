@@ -1,7 +1,6 @@
 """What a brand-new data folder starts with. Everything here can be changed later in Settings."""
 
 DATASETS = {"flown": "Flown", "bs": "BS"}
-KINDS = {"mapping": "Mapping", "starts_with": "Starts with"}
 DTYPES = {"text": "Text", "number": "Number", "integer": "Whole number", "date": "Date"}
 
 # The app itself reads these three, so they can be renamed but never removed.
@@ -57,10 +56,18 @@ TAG_COLUMNS = [
     ("t_md_report", "bs", "MD report"),
 ]
 
-# Which file columns each rule table looks at, and how.
-RULE_LAYOUT = {
-    "mapping": [("c_nominal", "equals"), ("c_sub_nominal", "equals"), ("c_analysis_key", "equals")],
-    "starts_with": [("c_nominal", "equals"), ("c_description", "starts_with")],
+# The auto tagging steps each file starts with, in order: name, then the columns its rules compare and how.
+STEPS = [
+    ("Mapping", [("c_nominal", "equals"), ("c_sub_nominal", "equals"), ("c_analysis_key", "equals")]),
+    ("Starts with", [("c_nominal", "equals"), ("c_description", "starts_with")]),
+]
+
+# Grouping and suggestions on the Tag lines page. All of these can be changed in Settings.
+OPTIONS = {
+    "group_percent": 85,      # how alike two descriptions must be to share a group
+    "ignore_numbers": True,   # leave numbers out when grouping descriptions
+    "suggest_percent": 70,    # do not show suggestions below this
+    "accept_percent": 95,     # what "Accept all" starts at
 }
 
 

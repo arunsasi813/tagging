@@ -1,15 +1,17 @@
 """Checking an uploaded file and importing it into a period."""
+import json
 import re
-import shutil
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from datetime import date
 
-from . import db, settings, tagging
+import pyarrow as pa
+
+from . import db, settings, store, tagging
 from .db import UserError, source_key
 from .defaults import DATASETS, GL_DATE, NOMINAL, VALUE
-from .saver import tagged_path
-from .values import CONVERT, norm_header, to_text
-from .workbook import read_table
+from .values import CONVERT, norm_header, to_date, to_text
+from .workbook import Writer, read_table
 
 EXAMPLES = 5
 
@@ -128,9 +130,9 @@ def _examine(con, token, dataset):
 
 
 def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_blank_nominal, replace):
-    """Import a checked file, tag it with the rules, and make it the period's live data."""
+    """Import a checked file, run the auto tagging steps, and make it the period's live data."""
     db.check_period(period)
-    path, filename = staged_file(token)
+    _, filename = staged_file(token)
     checked, parsed = _examine(con, token, dataset)
     if checked["blockers"]:
         raise UserError("This file cannot be imported yet.", checked["blockers"])
@@ -143,76 +145,96 @@ def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_bla
     if add_nominals:
         settings.add_nominals(con, dataset, add_nominals)
 
-    old = con.execute("SELECT * FROM batches WHERE dataset = ? AND period = ? AND active = 1", (dataset, period)).fetchone()
+    old = con.execute("SELECT * FROM batches WHERE dataset = ? AND period = ? AND state = 'active'", (dataset, period)).fetchone()
     if old and not replace:
         raise UserError(f"{DATASETS[dataset]} for {period} is already uploaded. Confirm that you want to replace it.")
     rows = [(n, line) for n, line in parsed.rows if not (skip_blank_nominal and to_text(line.get(NOMINAL)) is None)]
     if not rows:
         raise UserError("There are no lines to import.")
 
-    folder = tagged_path(dataset, period).parent / "originals"
-    folder.mkdir(parents=True, exist_ok=True)
-    stamp = re.sub(r"[^0-9]", "", db.now())
-    original = folder / f"{DATASETS[dataset]}_{stamp}_{filename}"
-    shutil.copyfile(path, original)
+    columns, tag_keys = db.upload_columns(con), [t["key"] for t in db.tag_columns(con, dataset)]
+    lines = {c["key"]: [line.get(c["key"]) for _, line in rows] for c in columns}
+    for t in tag_keys:
+        lines[t] = [line.get(t) for _, line in rows]
+        lines[source_key(t)] = [None if v is None else "file" for v in lines[t]]
+    carried, lost = _carry_over(old, columns, tag_keys, lines) if old else (0, 0)
+    table, _ = tagging.run_steps(con, dataset, store.build([n for n, _ in rows], lines, columns, tag_keys))
 
+    # The files go in first, under names nothing points to yet. The database then switches over in one go.
+    path = store.new_path(DATASETS[dataset], period)
+    original = store.new_path(DATASETS[dataset], period, "originals/")
+    store.write(db.data_dir() / original, _as_uploaded(parsed.table, filename))
+    store.write(db.data_dir() / path, table)
     if old:
-        con.execute("UPDATE batches SET active = 0 WHERE id = ?", (old["id"],))
-    batch_id = con.execute(
-        "INSERT INTO batches(dataset, period, filename, original_path, uploaded_at, line_count, changed_at) VALUES(?,?,?,?,?,?,?)",
-        (dataset, period, filename, str(original.relative_to(db.data_dir())), db.now(), len(rows), db.now())).lastrowid
-    tag_keys = [t["key"] for t in db.tag_columns(con, dataset)]
-    carried, lost = _carry_over(con, old, parsed.columns, tag_keys, rows) if old else (0, 0)
-    names = ["batch_id", "row_no", *parsed.columns, *(n for t in tag_keys for n in (t, source_key(t)))]
-
-    def record(row_no, line):
-        yield batch_id
-        yield row_no
-        for c in parsed.columns:
-            yield line.get(c)
-        for t in tag_keys:
-            yield line.get(t)
-            yield line.get(source_key(t)) or ("file" if line.get(t) is not None else None)
-
-    con.executemany(
-        f"INSERT INTO lines({', '.join(names)}) VALUES({', '.join('?' * len(names))})",
-        (tuple(record(row_no, line)) for row_no, line in rows))
-    batch = db.active_batch(con, dataset, period)
-    tagging.rerun(con, batch)
+        con.execute("UPDATE batches SET state = 'replaced' WHERE id = ?", (old["id"],))
+    con.execute(
+        "INSERT INTO batches(dataset, period, filename, path, original_path, uploaded_at, line_count, changed_at) VALUES(?,?,?,?,?,?,?,?)",
+        (dataset, period, filename, path, original, db.now(), len(rows), db.now()))
     db.log(con, f"{'Replaced' if old else 'Uploaded'} {DATASETS[dataset]} for {period}: {filename}, {len(rows):,} lines")
     return {"carried": carried, "not_carried": lost, "left_out": len(parsed.rows) - len(rows)}
 
 
-def _carry_over(con, old, columns, tag_keys, rows):
-    """Copy hand-made tags from the replaced upload onto lines that are exactly the same."""
+def _carry_over(old, columns, tag_keys, lines):
+    """Copy tags set by a person from the replaced upload onto lines that are exactly the same."""
+    before = store.load(old)
+    keys = [c["key"] for c in columns]
+    tags = [(store.values(before, t), store.values(before, source_key(t))) for t in tag_keys]
     waiting, total = defaultdict(list), 0
-    names = [*columns, *tag_keys, *map(source_key, tag_keys)]
-    for line in con.execute(f"SELECT {', '.join(names)} FROM lines WHERE batch_id = ? ORDER BY row_no", (old["id"],)):
-        by_hand = {t: line[t] for t in tag_keys if line[source_key(t)] == "manual"}
-        total += bool(by_hand)
-        waiting[tuple(line[c] for c in columns)].append(by_hand)
+    for at, line in enumerate(zip(*(store.values(before, k) for k in keys))):
+        by_person = {t: (v[at], s[at]) for t, (v, s) in zip(tag_keys, tags) if s[at] in ("manual", "suggestion")}
+        total += bool(by_person)
+        waiting[line].append(by_person)
     if not total:
         return 0, 0
     carried = 0
-    for _, line in rows:
-        same = waiting.get(tuple(line.get(c) for c in columns))
-        by_hand = same.pop(0) if same else None
-        if by_hand:
+    for at, line in enumerate(zip(*(lines[k] for k in keys))):
+        same = waiting.get(line)
+        by_person = same.pop(0) if same else None
+        if by_person:
             carried += 1
-            for t, value in by_hand.items():
-                line[t], line[source_key(t)] = value, "manual"
+            for t, (value, source) in by_person.items():
+                lines[t][at], lines[source_key(t)][at] = value, source
     return carried, total - carried
 
 
+def _as_uploaded(table, filename):
+    """Every column and row of the sheet, also those the app does not use, as a Parquet table."""
+    width = max(len(table.header), max((len(cells) for _, cells in table.rows), default=0))
+    names, arrays = ["Excel row"], [pa.array([n for n, _ in table.rows], pa.int64())]
+    for at in range(width):
+        name = base = to_text(table.header[at] if at < len(table.header) else None) or f"Column {at + 1}"
+        n = 2
+        while name in names:
+            name, n = f"{base} ({n})", n + 1
+        cells = [c[at] if at < len(c) else None for _, c in table.rows]
+        cells = [None if c == "" else c for c in cells]
+        found = [c for c in cells if c is not None]
+        if not found and name.startswith("Column "):
+            continue
+        names.append(name)
+        if found and all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in found):
+            arrays.append(store.column([None if c is None else float(c) for c in cells], "number"))
+        elif found and all(isinstance(c, date) for c in found):
+            arrays.append(store.column([to_date(c) for c in cells], "date"))
+        else:
+            arrays.append(store.column([to_text(c) for c in cells], "text"))
+    about = {"file": filename, "sheet": table.sheet, "header row": table.header_row}
+    return pa.table(arrays, names=names).replace_schema_metadata({"upload": json.dumps(about)})
+
+
+def write_original(path, batch):
+    """Turn a stored original back into an Excel file."""
+    table = store.read(store.path_of({"path": batch["original_path"]}))
+    about = json.loads((table.schema.metadata or {}).get(b"upload", b"{}"))
+    names = table.column_names[1:]
+    kinds = [{pa.string(): "text", pa.float64(): "general"}.get(table.schema.field(n).type, "date") for n in names]
+    book = Writer(path)
+    book.table(about.get("sheet") or "ReportOutput", names, kinds, zip(*(store.values(table, n) for n in names)))
+    book.close()
+
+
 def remove(con, dataset, period):
-    """Take a wrongly uploaded file out of its period. Its original stays in the folder."""
+    """Take a wrongly uploaded file out of its period. Its files stay in the folder."""
     batch = db.active_batch(con, dataset, period)
-    con.execute("UPDATE batches SET active = 0 WHERE id = ?", (batch["id"],))
+    con.execute("UPDATE batches SET state = 'removed' WHERE id = ?", (batch["id"],))
     db.log(con, f"Removed {DATASETS[dataset]} for {period}: {batch['filename']}")
-    path = tagged_path(dataset, period)
-    if path.exists():
-        kept = path.parent / "originals" / f"{path.stem}_removed_{re.sub(r'[^0-9]', '', db.now())}.xlsx"
-        try:
-            path.replace(kept)
-        except PermissionError:
-            raise UserError(f"{path.name} is open in Excel. Close it and try again.") from None

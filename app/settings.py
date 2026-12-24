@@ -1,9 +1,10 @@
 """Nominal lists, file columns and which tags every line needs."""
+import json
 from collections import Counter
 
-from . import db
+from . import db, store
 from .db import UserError, column_key
-from .defaults import CORE_COLUMNS, DATASETS, DTYPES
+from .defaults import CORE_COLUMNS, DATASETS, DTYPES, OPTIONS
 from .values import CONVERT, norm_header, to_text
 
 
@@ -50,15 +51,14 @@ def _check_column(con, name, dtype, key=None):
 
 def add_column(con, name, dtype, required=False):
     name = _check_column(con, name, dtype)
-    taken = {r["name"] for r in con.execute("SELECT name FROM pragma_table_info('lines')")}
+    # Files keep a removed column's data under its key, so a key is never given out twice.
+    taken = {r["key"] for r in con.execute("SELECT key FROM columns")} | _keys_in_files(con)
     key = base = column_key(name)
     n = 2
     while key in taken:
         key, n = f"{base}_{n}", n + 1
-    con.execute(f"ALTER TABLE lines ADD COLUMN {key}")
     con.execute(
         "INSERT INTO columns SELECT ?, ?, ?, ?, ifnull(max(position), 0) + 1 FROM columns", (key, name, dtype, int(required)))
-    _rewrite_saved_files(con)
     return key
 
 
@@ -76,44 +76,51 @@ def update_column(con, key, name, dtype, required):
         raise UserError(f"{column['name']} has to stay a {DTYPES[CORE_COLUMNS[key]].lower()} column: the app totals or dates lines by it.")
     if dtype != column["dtype"]:
         _convert_saved(con, column, dtype)
-    if (name, dtype) != (column["name"], column["dtype"]):
-        _rewrite_saved_files(con)
     con.execute(
         "UPDATE columns SET name = ?, dtype = ?, required = ? WHERE key = ?",
         (name, dtype, int(required or key in CORE_COLUMNS), key))
 
 
+def _batches(con):
+    return con.execute("SELECT * FROM batches").fetchall()
+
+
+def _keys_in_files(con):
+    return {k for b in _batches(con) for k in store.load(b).column_names}
+
+
 def _convert_saved(con, column, dtype):
     """Bring lines that are already saved into the new type, or refuse if any value does not fit."""
-    key, bad, converted = column["key"], Counter(), {}
-    for (value,) in con.execute(f"SELECT DISTINCT {key} FROM lines WHERE {key} IS NOT NULL").fetchall():
-        try:
-            converted[value] = CONVERT[dtype](value)
-        except ValueError:
-            bad[to_text(value)] += 1
+    key, bad, ready = column["key"], Counter(), []
+    for batch in _batches(con):
+        table = store.load(batch)
+        if key not in table.column_names:
+            continue
+        converted = []
+        for value in store.values(table, key):
+            try:
+                converted.append(CONVERT[dtype](value))
+            except ValueError:
+                bad[to_text(value)] += 1
+        ready.append((batch, table, converted))
     if bad:
         raise UserError(
             f"{column['name']} cannot be changed to {DTYPES[dtype].lower()}: saved lines hold "
             + ", ".join(f"“{v}”" for v in list(bad)[:5]) + (" and more" if len(bad) > 5 else "") + ".")
-    con.create_function("converted", 1, converted.get)
-    con.execute(f"UPDATE lines SET {key} = converted({key}) WHERE {key} IS NOT NULL")
-
-
-def _rewrite_saved_files(con):
-    """The tagged workbooks in the folder carry the column names and types, so they need writing again."""
-    con.execute("UPDATE batches SET revision = revision + 1, changed_at = ? WHERE active = 1", (db.now(),))
+    for batch, table, converted in ready:
+        store.save(con, batch, store.with_column(table, key, store.column(converted, dtype)))
 
 
 def delete_column(con, key):
     column = _column(con, key)
     if key in CORE_COLUMNS:
         raise UserError(f"{column['name']} is needed by the app and cannot be removed.")
-    if con.execute(f"SELECT 1 FROM lines WHERE {key} IS NOT NULL LIMIT 1").fetchone():
+    if any(v is not None for b in _batches(con) for v in store.values(store.read(store.path_of(b), [key]), key)):
         raise UserError(f"{column['name']} has saved data, so it cannot be removed.")
-    if con.execute("SELECT 1 FROM rule_layout WHERE col = ?", (key,)).fetchone():
-        raise UserError(f"{column['name']} is used by a rule table. Take it out of the rule table first.")
+    steps = [r["name"] for r in con.execute("SELECT * FROM steps WHERE state <> 'deleted'") if f'"{key}"' in r["columns"] + r["scope"]]
+    if steps:
+        raise UserError(f"{column['name']} is used by the auto tagging step {steps[0]}. Take it out there first.")
     con.execute("DELETE FROM columns WHERE key = ?", (key,))
-    _rewrite_saved_files(con)
 
 
 def set_tag_required(con, key, required):
@@ -123,3 +130,12 @@ def set_tag_required(con, key, required):
     con.execute("UPDATE tag_columns SET required = ? WHERE key = ?", (int(required), key))
     if not any(t["required"] for t in db.tag_columns(con, tag["dataset"])):
         raise UserError(f"At least one {DATASETS[tag['dataset']]} tag column has to be required.")
+
+
+def save_options(con, **changes):
+    for name, value in changes.items():
+        if name not in OPTIONS:
+            raise UserError(f"Unknown setting “{name}”.")
+        if name.endswith("_percent") and not 0 <= value <= 100:
+            raise UserError("A percentage has to be between 0 and 100.")
+        con.execute("INSERT INTO options VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value", (name, json.dumps(value)))

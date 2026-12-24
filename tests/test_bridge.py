@@ -5,6 +5,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from app import uploads
 from app.actions import ACTIONS
 from app.bridge import Bridge
 
@@ -16,7 +17,7 @@ NOV = {"period": "2026-11", "dataset": "flown"}
 
 def test_pages_and_python_agree_on_the_actions():
     js = "".join(p.read_text("utf-8") for p in PAGES.rglob("*.js"))
-    called = set(re.findall(r'\bapi\("(\w+)"', js)) | set(re.findall(r'saveButton\("[^"]+", "(\w+)"', js))
+    called = set(re.findall(r'\bapi\("(\w+)"', js)) | set(re.findall(r'saveButton\((?:\[.*?\]|"[^"]*"), "(\w+)"', js))
     assert called == set(ACTIONS)
 
 
@@ -24,11 +25,10 @@ def test_bridge_parameters_are_safe_names_in_javascript():
     assert not {"arguments", "eval", "this"} & set(inspect.signature(Bridge.call).parameters)
 
 
-def test_a_file_arrives_whole_whatever_its_pieces(app, tmp_path):
+def test_a_file_arrives_whole_whatever_its_pieces(app):
     content = gl([{"Nominal": "4001"}] * 50)
-    app.ok("check_upload", token=app.send(content, piece=777), dataset="flown")
-    app.load("flown", content)
-    assert Path(app.ok("save_original", **NOV)).read_bytes() == content
+    token = app.send(content, piece=777)
+    assert uploads.staged_file(token)[0].read_bytes() == content
     assert "not an .xlsx file" in app.fails("receive", name="report.pdf", data="")
 
 
@@ -36,7 +36,7 @@ def test_cancelling_the_save_window_saves_nothing(app, tmp_path):
     app.load("flown", gl([{"Nominal": "4001"}]))
     app.save_as = lambda name: None
     assert app.ok("save_tagged", **NOV) is None
-    assert not list(tmp_path.glob("*.xlsx"))
+    assert not list(tmp_path.glob("*.xlsx")) and app.ok("history")["generated"] == []
 
 
 def test_saving_adds_the_file_ending_and_explains_a_locked_file(app, tmp_path, monkeypatch):

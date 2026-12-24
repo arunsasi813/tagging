@@ -19,17 +19,22 @@ FLOWN = [
     ("4001", "020", "BAG", "EXCESS BAGGAGE COUNTER"), ("4002", "010", "CGO", "CARGO UPLIFT AWB"),
     ("4002", "030", "MAIL", "MAIL UPLIFT ROYAL MAIL"), ("4003", "010", "YQ", "FUEL SURCHARGE YQ"),
     ("4003", "010", "YR", "CARRIER SURCHARGE YR"), ("4010", "000", "ADJ", "MANUAL ADJ TO FLOWN"),
+    # no rule fits these: they are left for grouping, suggestions and tagging by hand
+    ("4010", "000", "ADJ", "INTERLINE BILLING ADJ BA"), ("4010", "000", "ADJ", "INTERLINE BILLING ADJ AF"),
+    ("4010", "000", "ADJ", "INTERLINE BILL ADJUST KL"), ("4020", "000", "FEE", "NO SHOW FEE LONDON"), ("4020", "000", "FEE", "NO SHOW FEES PARIS"),
 ]
 BS = [
     ("2101", "000", "FWD", "UNFLOWN TICKETS SALES"), ("2101", "000", "RFD", "REFUND LIABILITY"),
     ("2105", "010", "TAX", "TAXES PAYABLE GB"), ("2105", "020", "TAX", "TAXES PAYABLE US"),
     ("1301", "000", "BSP", "BSP RECEIVABLE UK"), ("1301", "000", "ARC", "ARC RECEIVABLE US"),
     ("1302", "000", "CC", "CARD RECEIVABLE AMEX"), ("2200", "000", "SUS", "SUSPENSE ITEM"),
+    ("1302", "000", "CC", "CARD RECEIVABLE VISA"), ("2200", "000", "SUS", "UNIDENTIFIED RECEIPT HSBC"),
+    ("2200", "000", "SUS", "UNIDENTIFIED RECEIPTS BARCLAYS"),
 ]
 
 
 def lines(kinds, count, month, seed):
-    rnd = random.Random(seed)
+    rnd = random.Random(f"{seed} {month}")
     year, mon = map(int, month.split("-"))
     first = datetime(year, mon, 1)
     for i in range(count):

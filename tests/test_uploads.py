@@ -1,3 +1,9 @@
+import io
+from datetime import datetime
+
+import openpyxl
+import pyarrow.parquet as pq
+
 from .conftest import HEADERS, gl, sheet
 
 
@@ -54,9 +60,7 @@ def test_total_row_can_be_left_out(app):
 
 def test_replacing_needs_confirmation_and_keeps_hand_made_tags(app):
     app.load("flown", gl([{"Nominal": "4001", "Description": d} for d in ("A", "B", "B")]))
-    rows = app.lines()["rows"]
-    app.ok("tag_lines", values={"t_tag": "Mine"}, selection={
-        "dataset": "flown", "period": "2026-11", "expected": 2, "ids": [rows[0]["id"], rows[2]["id"]]})
+    app.by_hand([2, 4], t_tag="Mine")
     content = gl([{"Nominal": "4001", "Description": d} for d in ("NEW", "B", "B")])
     checked = app.check("flown", content)
     body = {"token": checked["token"], "dataset": "flown", "period": "2026-11"}
@@ -66,8 +70,8 @@ def test_replacing_needs_confirmation_and_keeps_hand_made_tags(app):
     assert app.tags() == [None, None, "Mine"]
 
 
-def test_tagged_file_is_the_upload_plus_the_tag_columns(app, tmp_path):
-    app.rule("bs", "mapping", {"c_nominal": "2101"}, {"t_account": "Liability", "t_md_report": "=1+1"})
+def test_tagged_file_is_the_upload_plus_the_tag_columns(app):
+    app.rule("bs", "Mapping", {"c_nominal": "2101"}, {"t_account": "Liability", "t_md_report": "=1+1"})
     app.load("bs", gl([{"Nominal": "2101", "Invoice Number": "0012"}]))
     page = app.saved("save_tagged", period="2026-11", dataset="bs")
     assert page.title == "ReportOutput"
@@ -77,14 +81,39 @@ def test_tagged_file_is_the_upload_plus_the_tag_columns(app, tmp_path):
     assert (saved["Nominal"], saved["Invoice Number"], saved["Account"], saved["Primary Tag"], saved["MD report"]) == ("2101", "0012", "Liability", None, "=1+1")
     assert page["AL2"].data_type == "s"  # a tag that looks like a formula stays text
     assert (saved["Gl Date"].year, saved["Gl Date"].month, saved["Gl Date"].day) == (2026, 11, 15)
+
+
+def test_everything_in_the_folder_is_parquet(app, tmp_path):
+    app.load("flown", gl([{"Nominal": "4001", "Invoice Number": "0012"}]))
     folder = tmp_path / "data" / "periods" / "2026-11"
-    assert (folder / "BS_2026-11_tagged.xlsx").exists() and len(list((folder / "originals").iterdir())) == 1
+    assert {p.suffix for p in folder.rglob("*") if p.is_file()} == {".parquet"}
+    lines = pq.read_table(next(folder.glob("*.parquet")))
+    assert lines.column("c_gl_date").to_pylist() == [datetime(2026, 11, 15)]
+    assert lines.column("c_invoice_number").to_pylist() == ["0012"]
 
 
-def test_removing_a_file_keeps_the_original(app, tmp_path):
-    app.load("flown", gl([{"Nominal": "4001"}]))
-    app.ok("save_tagged", period="2026-11", dataset="flown")
+def test_the_original_comes_back_with_everything_that_was_in_the_sheet(app):
+    content = gl([{"Nominal": "4001", "Project": "P1"}, {"Accounted Value SUM": 5.5, "Description": None, "Gl Date": None}], extra=["Project"])
+    app.load("flown", content)
+    upload, = app.ok("history")["uploads"]
+    before = list(openpyxl.load_workbook(io.BytesIO(content)).active.iter_rows(values_only=True))
+    after = list(app.saved("save_upload", batch_id=upload["id"], tagged=False).iter_rows(values_only=True))
+    assert after == before and before[0][-1] == "Project" and len(before) == 3
+
+
+def test_replaced_and_removed_uploads_stay_available(app):
+    app.load("flown", gl([{"Nominal": "4001", "Description": "FIRST"}]))
+    app.load("flown", gl([{"Nominal": "4001", "Description": "SECOND"}]), replace=True)
     app.ok("remove_file", period="2026-11", dataset="flown")
     assert app.ok("periods")["periods"] == []
-    assert len(list((tmp_path / "data/periods/2026-11/originals").iterdir())) == 2
+    uploads = app.ok("history")["uploads"]
+    assert [u["state"] for u in uploads] == ["removed", "replaced"]
+    page = app.saved("save_upload", batch_id=uploads[1]["id"], tagged=True)
+    assert page["J2"].value == "FIRST"
 
+
+def test_tagging_a_month_that_was_just_replaced_is_refused(app):
+    app.load("flown", gl([{"Nominal": "4001"}]))
+    selection = app.select([2])
+    app.load("flown", gl([{"Nominal": "4001"}]), replace=True)
+    assert "new file has been uploaded" in app.fails("tag_lines", selection=selection, values={"t_tag": "X"})
