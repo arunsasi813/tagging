@@ -1,0 +1,200 @@
+"""Uses the finished .exe the way a person does, with its data on a network share.
+
+python windows/check.py "dist/Month-end tagging.exe" \\\\localhost\\tagging shots
+"""
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+EXE, SHARE, SHOTS = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+SAMPLE = Path(__file__).resolve().parent.parent / "sample"
+SHOTS.mkdir(exist_ok=True)
+shot_no = 0
+
+
+def powershell(command):
+    return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=60).stdout.strip()
+
+
+def desktop(name):
+    """A picture of the whole screen, for the windows that belong to Windows itself."""
+    powershell(
+        "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $s=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "
+        "$b=New-Object System.Drawing.Bitmap $s.Width,$s.Height; $g=[System.Drawing.Graphics]::FromImage($b); "
+        f"$g.CopyFromScreen($s.Location,[System.Drawing.Point]::Empty,$s.Size); $b.Save('{(SHOTS / name).resolve()}.png')")
+
+
+def keys(title, *presses):
+    """Type into a window of Windows itself, such as Save as."""
+    done = powershell(
+        f"$w=New-Object -ComObject wscript.shell; foreach($i in 1..40){{ if($w.AppActivate('{title}')){{break}}; Start-Sleep -Milliseconds 250 }}; "
+        "Start-Sleep -Milliseconds 700; " + "; ".join(f"$w.SendKeys('{p}'); Start-Sleep -Milliseconds 500" for p in presses) + "; 'typed'")
+    assert done.endswith("typed"), done
+
+
+class Pc:
+    """One PC with the app: its own settings, its own debugging port."""
+
+    def __init__(self, play, name, port):
+        self.play, self.name, self.port = play, name, port
+        self.settings = Path(tempfile.mkdtemp(prefix=name))
+
+    def start(self):
+        env = os.environ | {"TAGGING_SETTINGS_DIR": str(self.settings), "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={self.port}"}
+        began = time.time()
+        self.process = subprocess.Popen([EXE], env=env)
+        while True:
+            try:
+                self.browser = self.play.chromium.connect_over_cdp(f"http://127.0.0.1:{self.port}", timeout=2000)
+                self.page = self.find("index.html")
+                break
+            except Exception:
+                assert time.time() - began < 90 and self.process.poll() is None, f"{self.name}: no window.\n{self.log()}"
+                time.sleep(0.3)
+        self.page.wait_for_selector("h1", timeout=60_000)
+        print(f"{self.name}: window ready after {time.time() - began:.1f} s", flush=True)
+
+    def find(self, part):
+        return next(p for c in self.browser.contexts for p in c.pages if part in p.url)
+
+    def log(self):
+        path = self.settings / "Month-end tagging" / "log.txt"
+        return path.read_text("utf-8") if path.exists() else "(no log)"
+
+    def shot(self, name, page=None):
+        global shot_no
+        shot_no += 1
+        (page or self.page).screenshot(path=SHOTS / f"{shot_no:02}-{name}.png")
+
+    def close(self):
+        """Press the X of the main window and wait until the app has really ended."""
+        began = time.time()
+        found = []
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        def look(handle, _):
+            title = ctypes.create_unicode_buffer(200)
+            ctypes.windll.user32.GetWindowTextW(handle, title, 200)
+            if title.value == "Month-end tagging" and ctypes.windll.user32.IsWindowVisible(handle):
+                found.append(handle)
+            return True
+        ctypes.windll.user32.EnumWindows(look, None)
+        for handle in found:
+            ctypes.windll.user32.PostMessageW(handle, 0x0010, 0, 0)
+        self.process.wait(30)
+        print(f"{self.name}: closed after {time.time() - began:.1f} s", flush=True)
+
+
+def load_rules(page, n, name):
+    page.locator(".rule-file button").nth(n).click()
+    page.locator("dialog input[type=file]").set_input_files(SAMPLE / name)
+    page.get_by_role("button", name="Load file").click()
+    page.locator("dialog").wait_for(state="detached")
+
+
+def nav(page, name):
+    page.locator("nav a", has_text=name).click()
+    page.wait_for_timeout(500)
+
+
+def main(play):
+    ana = Pc(play, "Ana", 9333)
+    ana.start()
+    page = ana.page
+    assert "Where should the data be kept?" in page.inner_text("h1")
+    ana.shot("first-start")
+
+    # Choose the folder in Windows' own window, by typing the network path.
+    page.get_by_role("button", name="Choose the folder").click(no_wait_after=True)
+    time.sleep(3)
+    desktop("choose-folder")
+    keys("Select Folder", str(SHARE), "{ENTER}", "{ENTER}")
+    page.wait_for_selector("nav a", state="visible", timeout=60_000)
+    remembered = json.loads((ana.settings / "Month-end tagging" / "settings.json").read_text())["folder"]
+    print("folder chosen in the window:", remembered, flush=True)
+    assert Path(remembered) == SHARE and (SHARE / "tagging.db").exists()
+
+    nav(page, "Upload files")
+    load_rules(page, 0, "Mapping.xlsx")
+    load_rules(page, 1, "Starts.xlsx")
+    page.get_by_label("Year").select_option("2026")
+    page.get_by_label("Month").select_option("10")
+    for n, file in enumerate(("Flown", "BS")):
+        began = time.time()
+        page.locator(".drop input").first.set_input_files(SAMPLE / f"{file} 2026-10.xlsx")
+        page.get_by_role("button", name="Import").click()
+        page.get_by_text("lines saved for Oct 2026").nth(n).wait_for()
+        print(f"{file}: checked, imported and tagged on the share in {time.time() - began:.1f} s", flush=True)
+    ana.shot("uploaded")
+
+    nav(page, "Tag lines")
+    page.get_by_role("button", name="Flown", exact=True).click()
+    page.get_by_role("button", name="Groups", exact=True).click()
+    page.wait_for_selector(".scroll tbody tr input")
+    page.locator(".scroll tbody tr input").first.check()
+    page.locator(".tagbar input").first.fill("Interline")
+    began = time.time()
+    page.locator(".tagbar button.primary").click()
+    page.get_by_text("lines tagged.").wait_for()
+    print(f"tagging a group on the share took {time.time() - began:.1f} s", flush=True)
+    page.wait_for_timeout(800)
+    page.get_by_role("button", name="Lines", exact=True).click()
+    page.wait_for_selector(".clickable tbody tr")
+    ana.shot("tag-lines")
+
+    page.get_by_role("button", name="Search tagged lines").click()
+    time.sleep(3)
+    search = ana.find("search.html")
+    search.get_by_label("Search tagged lines").fill("interline")
+    search.wait_for_selector(".found li")
+    ana.shot("search", search)
+    desktop("two-windows")
+
+    nav(page, "Overview")
+    page.get_by_role("button", name="Save to Excel").first.click(no_wait_after=True)
+    time.sleep(2)
+    desktop("save-as")
+    saved = Path(tempfile.mkdtemp()) / "from the app.xlsx"
+    keys("Save As", "%n", str(saved), "{ENTER}")
+    page.get_by_text("Saved to").wait_for(timeout=30_000)
+    assert saved.exists() and saved.stat().st_size > 50_000
+    ana.shot("overview")
+
+    # A colleague on another PC, while Ana still has it open.
+    ben = Pc(play, "Ben", 9334)
+    (ben.settings / "Month-end tagging").mkdir()
+    (ben.settings / "Month-end tagging" / "settings.json").write_text(json.dumps({"folder": str(SHARE)}))
+    ben.start()
+    ben.page.get_by_text("already open by").wait_for()
+    ben.shot("in-use")
+    print("Ben sees:", ben.page.locator(".note.bad").inner_text(), flush=True)
+
+    ben.process.kill()  # the same window title as Ana's, so end this one the hard way
+    subprocess.run(["taskkill", "/f", "/t", "/pid", str(ben.process.pid)], capture_output=True)
+    ana.close()
+    assert not (SHARE / "in_use_by.json").exists()
+
+    ana.start()
+    ana.page.wait_for_selector(".left-to-do")
+    print("after starting again:", ana.page.locator(".left-to-do").all_inner_texts(), flush=True)
+    nav(ana.page, "Settings")
+    ana.page.get_by_role("button", name="Data folder").click()
+    ana.shot("settings")
+    ana.close()
+    print("log:\n" + ana.log())
+    assert "Traceback" not in ana.log()
+
+
+with sync_playwright() as play:
+    try:
+        main(play)
+    except BaseException:
+        desktop("failed")
+        raise

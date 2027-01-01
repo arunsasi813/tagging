@@ -1,9 +1,12 @@
 """Checking an uploaded file and importing it into a period."""
 import json
 import re
+import shutil
+import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 import pyarrow as pa
 
@@ -16,14 +19,19 @@ from .workbook import Writer, read_table
 EXAMPLES = 5
 
 
+_staging = []
+
+
 def staging():
-    return db.data_dir() / "staging"
+    """Where chosen files wait until they are imported: on this PC, not on the shared drive."""
+    if not _staging:
+        _staging.append(Path(tempfile.mkdtemp(prefix="tagging-")))
+    return _staging[0]
 
 
 def clear_staging():
-    """Drop files that were checked but never imported the last time the app was open."""
-    for f in staging().iterdir():
-        f.unlink(missing_ok=True)
+    while _staging:
+        shutil.rmtree(_staging.pop(), ignore_errors=True)
 
 
 def staged_file(token):

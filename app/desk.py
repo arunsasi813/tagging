@@ -5,7 +5,9 @@ from urllib.parse import quote
 
 import webview
 
-TITLE = "Month-end tagging"
+from . import folder
+
+TITLE = folder.NAME
 PAGES = Path(__file__).parent / "static"
 
 
@@ -32,6 +34,16 @@ class Desk:
             webview.FileDialog.SAVE, directory=str(downloads if downloads.exists() else Path.home()),
             save_filename=name, file_types=("Excel workbook (*.xlsx)",))
         return chosen if isinstance(chosen, str) or not chosen else chosen[0]
+
+    def choose_folder(self):
+        """Ask for a data folder and open it. Returns where the data is now, or None when cancelled."""
+        chosen = self.main.create_file_dialog(webview.FileDialog.FOLDER)
+        if not chosen:
+            return None
+        folder.choose(chosen if isinstance(chosen, str) else chosen[0])
+        if self.search:
+            self.search.destroy()
+        return folder.state()
 
     def open_search(self, **request):
         """Open the search window, or give a new search to the one that is already open."""

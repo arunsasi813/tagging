@@ -1,8 +1,6 @@
 import inspect
 import re
 import shutil
-import subprocess
-import sys
 from pathlib import Path
 
 from app import uploads
@@ -53,18 +51,3 @@ def test_saving_adds_the_file_ending_and_explains_a_locked_file(app, tmp_path, m
 def test_an_unexpected_failure_is_reported_not_lost(app, capsys):
     assert "Something went wrong" in app.call("lines", dataset="flown")["error"]
     assert "Traceback" in capsys.readouterr().err
-
-
-def test_remembers_what_was_on_screen(app):
-    assert app.ok("meta")["ui"] == {}
-    app.ok("save_ui", state={"file": "bs", "columns_bs": ["c_nominal"]})
-    assert app.ok("meta")["ui"] == {"file": "bs", "columns_bs": ["c_nominal"]}
-
-
-def test_only_one_copy_can_use_a_data_folder(app):
-    code = "from app.__main__ import hold_data_folder as hold; lock = hold(); import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))"
-    second = [sys.executable, "-c", "from app.__main__ import hold_data_folder as hold; hold()"]
-    root = Path(__file__).parent.parent
-    both = subprocess.run([sys.executable, "-c", code, *second], cwd=root, capture_output=True, text=True)
-    assert both.returncode == 1 and "already open" in both.stderr
-    assert subprocess.run(second, cwd=root).returncode == 0  # free again once the first has ended

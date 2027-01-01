@@ -15,8 +15,9 @@ from pathlib import Path
 from . import defaults
 
 ROOT = Path(__file__).resolve().parent.parent
+chosen = None            # the data folder that is open, see folder.py
 VERSION = 4
-_write_lock = threading.RLock()
+write_lock = threading.RLock()
 
 
 class UserError(Exception):
@@ -68,7 +69,7 @@ CREATE TABLE activity(id INTEGER PRIMARY KEY, at TEXT NOT NULL, text TEXT NOT NU
 
 
 def data_dir() -> Path:
-    return Path(os.environ.get("TAGGING_DATA_DIR") or ROOT / "data").resolve()
+    return Path(chosen or os.environ.get("TAGGING_DATA_DIR") or ROOT / "data")
 
 
 def now() -> str:
@@ -103,9 +104,14 @@ def connect(path=None):
         con.close()
 
 
+def before_change():
+    """Runs before every change. The app puts folder.check_still_ours here."""
+
+
 @contextmanager
 def transaction():
-    with _write_lock, connect() as con:
+    with write_lock, connect() as con:
+        before_change()
         con.execute("BEGIN IMMEDIATE")
         try:
             yield con
@@ -121,8 +127,7 @@ def log(con, text):
 
 def init():
     from .upgrade import upgrade_from_1, upgrade_from_2, upgrade_from_3
-    for folder in (data_dir(), data_dir() / "staging"):
-        folder.mkdir(parents=True, exist_ok=True)
+    data_dir().mkdir(parents=True, exist_ok=True)
     with connect() as con:
         version = con.execute("PRAGMA user_version").fetchone()[0]
     if version == 0:

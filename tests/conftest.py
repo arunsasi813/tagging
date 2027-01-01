@@ -6,7 +6,7 @@ import openpyxl
 import pytest
 import xlsxwriter
 
-from app import db
+from app import db, folder
 from app.bridge import Bridge
 from app.defaults import UPLOAD_COLUMNS
 
@@ -39,6 +39,7 @@ class App:
     def __init__(self, folder):
         self.folder = folder
         self.save_as = lambda name: folder / name  # stands in for the Save as window
+        self.picks = None                          # what the person picks in the folder window
         self.windows = []                          # what the other windows were asked to do
         self.bridge = Bridge(self)
 
@@ -47,6 +48,12 @@ class App:
 
     def open_search(self, **request):
         self.windows.append(("open_search", request))
+
+    def choose_folder(self):
+        if self.picks is None:
+            return None
+        folder.choose(self.picks)
+        return folder.state()
 
     def use_tags(self, **found):
         self.windows.append(("use_tags", found))
@@ -116,5 +123,10 @@ class App:
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     monkeypatch.setenv("TAGGING_DATA_DIR", str(tmp_path / "data"))
-    db.init()
-    return App(tmp_path)
+    monkeypatch.setenv("TAGGING_SETTINGS_DIR", str(tmp_path / "this pc"))
+    monkeypatch.setattr(db, "before_change", folder.check_still_ours)
+    app = App(tmp_path)
+    assert app.ok("start")["ready"]
+    yield app
+    folder.close()
+    db.chosen = None

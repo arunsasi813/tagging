@@ -27,6 +27,11 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); min-height: 100vh; }
 body.app { display: grid; grid-template-columns: 224px minmax(0, 1fr); }
+body.setup { display: grid; place-items: center; padding: 24px; }
+body.setup nav { display: none; }
+body.setup main { padding: 0; width: min(620px, 100%); }
+body.setup .panel { padding: 30px; gap: 18px; }
+body.setup .brand { padding: 0 0 4px; }
 h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
 h1 { font-size: 26px; font-weight: 680; line-height: 1.2; letter-spacing: -.022em; }
 h2 { font-size: 17px; font-weight: 640; letter-spacing: -.01em; }

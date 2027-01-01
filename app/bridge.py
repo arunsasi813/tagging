@@ -5,10 +5,12 @@ The answer is always {"result": ...} or {"error": ..., "details": [...]}.
 """
 import os
 import shutil
+import sqlite3
 import tempfile
 import traceback
 from pathlib import Path
 
+from . import folder, log
 from .actions import ACTIONS, SaveAs, Window
 from .db import UserError
 
@@ -30,9 +32,12 @@ class Bridge:
             return {"result": result}
         except UserError as e:
             return {"error": e.message, "details": e.details}
-        except Exception:
+        except Exception as e:
             traceback.print_exc()
-            return {"error": "Something went wrong in the app. The start-up window behind it shows the details.", "details": []}
+            if isinstance(e, (OSError, sqlite3.Error)) and not folder.reachable():
+                return {"error": "The data folder cannot be reached. Check the network or VPN, then do this again: "
+                                 "it may not have been saved.", "details": []}
+            return {"error": f"Something went wrong in the app. {log.where()}", "details": []}
 
     def _save(self, file):
         """Ask where to put a file, write it there, and add it to the history. Returns the path, or None when cancelled."""

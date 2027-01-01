@@ -1,12 +1,12 @@
 import { api, applyTheme, busy, choice, confirm, count, fileName, fill, h, head, iconButton, loadMeta, meta, select, state, table, tagsOf, toast } from "../ui.js";
 
-const TABS = [["nominals", "Nominals"], ["columns", "File columns"], ["tags", "Tag columns"], ["similar", "Grouping and suggestions"], ["folder", "Data folder"], ["look", "Appearance"]];
+const TABS = [["nominals", "Nominals"], ["columns", "File columns"], ["tags", "Tag columns"], ["similar", "Grouping and suggestions"], ["folder", "Data folder"], ["look", "Appearance"], ["about", "About"]];
 let tab = "nominals";
 
 export async function render(root) {
   const body = h("div", { class: "stack" });
   fill(root, head("Settings"), h("div", {}, choice("Section", TABS, tab, (t) => { tab = t; render(root); })), body);
-  await { nominals, columns, tags, similar, folder, look }[tab](body);
+  await { nominals, columns, tags, similar, folder, look, about }[tab](body);
 }
 
 async function nominals(body) {
@@ -82,14 +82,21 @@ async function similar(body) {
 }
 
 async function folder(body) {
-  fill(body, h("section", { class: "panel stack" }, h("h2", {}, "Where everything is kept"), h("p", {}, h("code", {}, meta.data_dir)),
+  fill(body, h("section", { class: "panel stack" }, h("h2", {}, "Where everything is kept"), h("div", { class: "row" }, h("code", {}, meta.folder.path), !meta.folder.fixed && h("button", { class: "little", onclick: (e) => busy(e.currentTarget, "Opening…", async () => {
+      const now = await api("choose_folder");
+      if (now) { toast(`Now using ${now.path}`); location.hash = "#/periods"; }
+    }) }, "Use another folder")),
     h("dl", { class: "facts" }, [["periods / month", "The lines of each upload with their tags, one Parquet file per upload"], ["periods / month / originals", "Every column and row of each file as it was uploaded, in Parquet"],
       ["generated", "Every report, tagged file and test run you made, in Parquet"], ["tagging.db", "Steps, rules, nominals, report set-ups and settings"]]
       .map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-    h("p", { class: "muted" }, "To make a backup, close the app and copy the whole folder. To keep it somewhere else, set TAGGING_DATA_DIR before starting the app; the README shows how.")));
+    h("p", { class: "muted" }, "To make a backup, or to move the data to another place, close the app and copy the whole folder. Then choose the new folder here.")));
 }
 
 async function look(body) {
   fill(body, h("section", { class: "panel stack" }, h("h2", {}, "Colours"),
     choice("Colours", [["system", "Same as this computer"], ["light", "Light"], ["dark", "Dark"]], state.theme || "system", (theme) => { state.theme = theme; applyTheme(); look(body); })));
+}
+
+async function about(body) {
+  fill(body, h("section", { class: "panel stack" }, h("h2", {}, "Month-end tagging"), h("p", {}, `Version ${meta.version}`)));
 }

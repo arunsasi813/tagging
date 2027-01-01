@@ -4,7 +4,6 @@ The pages call these by name through the bridge (see bridge.py). An action retur
 a SaveAs when the result is a file for the person to keep, or a Window when a window has to act.
 """
 import base64
-import json
 import re
 import shutil
 import uuid
@@ -14,7 +13,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, validate_call
 
-from . import db, defaults, generated, reports, rules, search, settings, similar, store, tagging, uploads
+from . import __version__, db, defaults, folder, generated, reports, rules, search, settings, similar, store, tagging, uploads
 from .db import UserError
 from .generated import Sheet
 from .query import Fields, Sql, lines_of
@@ -57,30 +56,39 @@ def _safe(name):
 
 # ---------------------------------------------------------------- shared
 
-def _ui_file():
-    return db.data_dir() / "ui.json"
+@action
+def start():
+    """The first thing the window asks. Opens this PC's data folder, or says why it cannot."""
+    problem = None
+    if not folder.state()["ready"] and folder.expected():
+        try:
+            folder.open_folder(folder.expected())
+        except UserError as e:
+            problem = e.message
+    return folder.state() | {"problem": problem, "ui": folder.remembered().get("ui", {})}
+
+
+@action
+def choose_folder():
+    return Window("choose_folder", {})
 
 
 @action
 def meta():
-    try:
-        ui = json.loads(_ui_file().read_text("utf-8"))
-    except (OSError, ValueError):
-        ui = {}
     with db.connect() as con:
         return {
             "datasets": defaults.DATASETS, "dtypes": defaults.DTYPES, "core_columns": list(defaults.CORE_COLUMNS),
             "columns": db.upload_columns(con), "tag_columns": db.tag_columns(con),
             "steps": {d: rules.list_steps(con, d) for d in defaults.DATASETS}, "options": db.options(con),
             "periods": [dict(r) for r in con.execute("SELECT dataset, period FROM batches WHERE state = 'active' ORDER BY period DESC")],
-            "data_dir": str(db.data_dir()), "ui": ui,
+            "folder": folder.state(), "version": __version__, "ui": folder.remembered().get("ui", {}),
         }
 
 
 @action
 def save_ui(state: dict):
-    """Remember what was last on screen: the file, the period, the columns shown."""
-    _ui_file().write_text(json.dumps(state), "utf-8")
+    """Remember, for this PC, what was last on screen: the file, the period, the columns shown."""
+    folder.remember(ui=state)
 
 
 @action
