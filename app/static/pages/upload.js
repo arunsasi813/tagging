@@ -42,7 +42,7 @@ function rulesPanel(redraw) {
   return [h("div", { class: "stack tight" }, h("h2", {}, "Rule files"),
     h("p", { class: none ? "note warn" : "muted small" }, none ? "Load these two before the month's files, so lines are tagged as they come in." : "New rules are used on the next upload. For a month that is already uploaded, open Test run.")),
   row("Mapping", "BS, by Nominal and Sub", `${count(mapping.rules)} rules, ${loaded(mapping)}`, mapping),
-  row("Starts", "BS and Flown, by how the description starts", `${count(total)} rules (BS ${count(starts.bs.rules)}, Flown ${count(starts.flown.rules)}), ${loaded(newest)}`, { ...starts.bs, rules: total })];
+  row("Starts", "BS and Flown, by the text in the description", `${count(total)} rules (BS ${count(starts.bs.rules)}, Flown ${count(starts.flown.rules)}), ${loaded(newest)}`, { ...starts.bs, rules: total })];
 }
 
 class Card {

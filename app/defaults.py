@@ -61,10 +61,10 @@ TAG_COLUMNS = [
 #   Mapping file (BS only):       Nominal, Sub, Conc, Account, Primary Tag, Secondary Tag, Forward Sales, MD report
 #   Starts file (BS and Flown):   Applicable, Text, Primary Tag, Secondary Tag
 MAPPING_COLUMNS = [{"col": "c_nominal", "op": "equals"}, {"col": "c_sub_nominal", "op": "equals", "label": "Sub"}]
-STARTS_COLUMNS = [{"col": "c_description", "op": "starts_with", "label": "Text"}]
+STARTS_COLUMNS = [{"col": "c_description", "op": "pattern", "label": "Text"}]  # Text can hold % and *, see patterns.py
 STEPS = {
-    "flown": [("Starts with", "starts", STARTS_COLUMNS)],
-    "bs": [("Mapping", "mapping", MAPPING_COLUMNS), ("Starts with", "starts", STARTS_COLUMNS)],
+    "flown": [("Starts", "starts", STARTS_COLUMNS)],
+    "bs": [("Mapping", "mapping", MAPPING_COLUMNS), ("Starts", "starts", STARTS_COLUMNS)],
 }
 # In the Starts file a Flown line has only a Primary Tag, and that is what goes into Flown's TAG column.
 STARTS_FLOWN_TAG = ("t_primary_tag", "t_tag")

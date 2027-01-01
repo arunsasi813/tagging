@@ -30,6 +30,7 @@ def upgrade_from_1():
         steps = _steps(old, new)
         for batch in old.execute("SELECT * FROM batches ORDER BY id").fetchall():
             _batch(old, new, batch, steps)
+        _use_signs(new)
         _use_rule_files(new)
         db.log(new, "Moved the saved months to Parquet files")
         new.execute("COMMIT")
@@ -85,8 +86,39 @@ def upgrade_from_2():
     """Version 3 loads the Mapping and Starts files in the layout they really have."""
     with db.transaction() as con:
         con.execute("ALTER TABLE steps ADD COLUMN role TEXT")
+        _use_signs(con)
         _use_rule_files(con)
         con.execute(f"PRAGMA user_version = {db.VERSION}")
+
+
+def upgrade_from_3():
+    """Version 4 reads % and * in rule texts, in place of a "starts with" or "contains" choice per column."""
+    with db.transaction() as con:
+        _use_signs(con)
+        con.execute(f"PRAGMA user_version = {db.VERSION}")
+
+
+def _use_signs(con):
+    """Write % into texts that were read as "starts with" or "contains", so they keep finding the same lines.
+
+    If some text already has a %, the rules came from a file that uses the signs. Then all of them are
+    left alone: a text without % in such a file is meant exactly as it is.
+    """
+    signs = {"starts_with": "{}%", "contains": "%{}%"}
+    steps = {s["id"]: json.loads(s["columns"]) for s in con.execute("SELECT * FROM steps")}
+    found = [(r["id"], r["step_id"], json.loads(r["match"])) for r in con.execute("SELECT * FROM rules WHERE active = 1")]
+    ops = {step: {c["col"]: c["op"] for c in columns} for step, columns in steps.items()}
+    if not any("%" in text for _, step, match in found for col, text in match.items() if ops[step].get(col) in signs):
+        for rule, step, match in found:
+            changed = {col: signs[ops[step][col]].format(text) if ops[step].get(col) in signs else text for col, text in match.items()}
+            if changed != match:
+                con.execute("UPDATE rules SET match = ? WHERE id = ?", (json.dumps(changed), rule))
+    for step, columns in steps.items():
+        for c in columns:
+            c["op"] = "pattern" if c["op"] in signs else c["op"]
+        con.execute("UPDATE steps SET columns = ? WHERE id = ?", (json.dumps(columns), step))
+    con.execute("UPDATE steps SET name = 'Starts' WHERE name = 'Starts with' "
+                "AND dataset NOT IN (SELECT dataset FROM steps WHERE name = 'Starts' AND state <> 'deleted')")
 
 
 def _use_rule_files(con):

@@ -5,11 +5,11 @@ from .conftest import gl
 NOV = {"period": "2026-11", "dataset": "flown"}
 
 
-def test_mapping_beats_starts_with_and_the_closest_rule_wins(app):
+def test_mapping_beats_starts_and_the_closest_rule_wins(app):
     app.rule("flown", "Mapping", {"c_nominal": "4001"}, {"t_tag": "General"})
     app.rule("flown", "Mapping", {"c_nominal": "4001", "c_sub_nominal": "010"}, {"t_tag": "Specific"})
-    app.rule("flown", "Starts with", {"c_description": "fuel"}, {"t_tag": "Short"})
-    app.rule("flown", "Starts with", {"c_description": "Fuel Sur"}, {"t_tag": "Long"})
+    app.rule("flown", "Starts", {"c_description": "fuel%"}, {"t_tag": "Short"})
+    app.rule("flown", "Starts", {"c_description": "Fuel Sur%"}, {"t_tag": "Long"})
     app.load("flown", gl([
         {"Nominal": "4001", "Sub Nominal": "010", "Description": "FUEL X"}, {"Nominal": 4001.0, "Sub Nominal": "099"},
         {"Nominal": "4003", "Description": "FUEL SURCHARGE"}, {"Nominal": "4003", "Description": "FUEL"},
@@ -17,11 +17,11 @@ def test_mapping_beats_starts_with_and_the_closest_rule_wins(app):
     assert app.tags() == ["Specific", "General", "Long", "Short", None]
 
 
-def test_starts_with_fills_what_mapping_left_blank(app):
+def test_starts_fills_what_mapping_left_blank(app):
     app.rule("bs", "Mapping", {"c_nominal": "1301"}, {"t_account": "Agents"})
-    app.rule("bs", "Starts with", {"c_description": "BSP"}, {"t_account": "Ignored", "t_primary_tag": "BSP"})
+    app.rule("bs", "Starts", {"c_description": "BSP%"}, {"t_account": "Ignored", "t_primary_tag": "BSP"})
     app.load("bs", gl([{"Nominal": "1301", "Description": "BSP UK"}]))
-    assert app.tags("bs", "t_account", "t_primary_tag", "tagged_by", "status") == [("Agents", "BSP", "Mapping + Starts with", "Part tagged")]
+    assert app.tags("bs", "t_account", "t_primary_tag", "tagged_by", "status") == [("Agents", "BSP", "Mapping + Starts", "Part tagged")]
 
 
 def test_test_run_changes_nothing_and_rerun_does_what_it_showed(app):
@@ -88,8 +88,8 @@ def test_step_columns_can_be_changed_unless_in_use(app):
     app.rule("flown", "Mapping", {"c_sub_nominal": "010"}, {"t_tag": "A"})
     step = {"dataset": "flown", "name": "Mapping", "step_id": app.step("flown", "Mapping")}
     assert "Sub Nominal is filled in on 1 line" in app.fails("save_step", **step, columns=equals("c_nominal"))
-    app.ok("save_step", **step, columns=[*equals("c_sub_nominal"), {"col": "c_journal_name", "op": "starts_with"}])
-    app.rule("flown", "Mapping", {"c_journal_name": "RA"}, {"t_tag": "B"})
+    app.ok("save_step", **step, columns=[*equals("c_sub_nominal"), {"col": "c_journal_name", "op": "pattern"}])
+    app.rule("flown", "Mapping", {"c_journal_name": "RA%"}, {"t_tag": "B"})
     app.load("flown", gl([{"Nominal": "4001", "Journal Name": "RA 0111"}]))
     assert app.tags() == ["B"]
 

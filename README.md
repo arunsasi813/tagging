@@ -43,16 +43,27 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 | File | Columns | Used for |
 | --- | --- | --- |
 | Mapping | Nominal, Sub, Conc, Account, Primary Tag, Secondary Tag, Forward Sales, MD report | BS only. Matches a line's Nominal and Sub Nominal. Conc is not used, so it may be left out. A blank Sub means any Sub. |
-| Starts | Applicable, Text, Primary Tag, Secondary Tag | Applicable says BS or Flown. Matches lines whose description starts with Text. For Flown only the Primary Tag is used, and it goes into the TAG column. |
+| Starts | Applicable, Text, Primary Tag, Secondary Tag | Applicable says BS or Flown. Matches a line's description with Text, which can hold `%` and `*` (see below). For Flown only the Primary Tag is used, and it goes into the TAG column. |
 
 - Mapping runs first. Starts then fills in only the tags that are still blank. What is left is tagged by hand.
-- If several rules fit a line, the one with the longest text wins, then the one with the most columns filled in, then the higher one.
+- If several rules fit a line, the one with the most letters wins (`%` and `*` do not count), an exact text before one with signs, then the one with the most columns filled in, then the higher one.
 - Codes match with or without leading zeros, because Excel often turns `00000` into `0`. The data itself keeps its zeros.
 - Rows without any tag are left out and listed. If two rows are for the same lines but give different tags, nothing is loaded until one is fixed.
 
+**`%` and `*` in a text.** `%` stands for any text, also none. `*` stands for exactly one character. Capitals and extra spaces do not matter.
+
+| Text | Finds descriptions that |
+| --- | --- |
+| `REFUND` | are exactly REFUND |
+| `REFUND%` | start with REFUND |
+| `%REFUND` | end with REFUND |
+| `%REFUND%` | have REFUND anywhere |
+| `REFUND%UK` | start with REFUND and end with UK |
+| `REF*ND` | have any one character in place of the `*` |
+
 **Auto tagging steps.** Mapping and Starts are the first two steps on the **Auto tagging** page. You can add steps of your own, change the order, or switch a step off.
 
-- Each step has its own rules, and you choose which columns they compare: *is*, *starts with* or *contains*. To have the Starts file look for its text anywhere in the description, change *starts with* to *contains* in that step's settings, for BS and for Flown.
+- Each step has its own rules, and you choose which columns they compare: as a code (*is*), or as a text that can hold `%` and `*`.
 - A step can be limited to certain lines, for example only where Nominal is 40100, or only where an earlier step gave a certain tag.
 
 **Groups.** Lines share a group when their descriptions are at least a certain percentage alike. The standard percentage is in **Settings > Grouping and suggestions**, and you can change it for one run on the Tag lines page. With *Ignore numbers* on, "REFUND 1234" and "REFUND 5678" count as the same.
@@ -100,7 +111,7 @@ A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api
 | `app/__main__.py`, `app/desk.py`, `app/bridge.py`, `app/actions.py` | Starting up, the windows, the bridge, and everything the pages can ask for |
 | `app/defaults.py` | Columns, tag columns, steps, settings and reports a new data folder starts with |
 | `app/store.py`, `app/query.py` | The Parquet files, and SQL over them with DuckDB |
-| `app/rules.py`, `app/tagging.py` | Steps and rules, test run, rerun and tagging by hand |
+| `app/rules.py`, `app/patterns.py`, `app/tagging.py` | Steps and rules, `%` and `*` in texts, test run, rerun and tagging by hand |
 | `app/similar.py`, `app/search.py` | Grouping, suggestions and the search window's search |
 | `app/uploads.py`, `app/workbook.py`, `app/values.py` | Checking and importing files, reading and writing Excel, data types |
 | `app/reports.py`, `app/generated.py` | Reports, and the history of what was generated |

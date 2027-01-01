@@ -1,7 +1,10 @@
 import { api, busy, confirm, count, describeFilter, dialog, errorNote, fieldsOf, fileChoice, fileName, fill, filterEditor, h, head, icon, iconButton, loadMeta, meta, saveButton, select, sendFile, state, table, tagInputs, tagsOf, toast } from "../ui.js";
 
 const SHOWN = 500;
-const heading = (c) => c.name + ({ starts_with: " starts with", contains: " contains" }[c.op] || "");
+const SIGNS = [["REFUND", "exactly this"], ["REFUND%", "starts with"], ["%REFUND", "ends with"], ["%REFUND%", "anywhere"], ["REFUND%UK", "starts and ends with"], ["REF*ND", "* is one character"]];
+const signs = () => h("div", { class: "signs small" }, SIGNS.map(([text, meaning]) => h("span", {}, h("code", {}, text), ` ${meaning}`)));
+/** A line's text as a rule: words with numbers in them change every time, so they become %. */
+const asRule = (text) => { const made = (text || "").trim().split(/\s+/).map((w) => (/\d/.test(w) ? "%" : w)).join(" ").replace(/%( %)+/g, "%"); return made === "%" ? text : made; };
 /** The Mapping and Starts steps are filled from a file of that name. */
 const FILES = { mapping: "Mapping", starts: "Starts" };
 
@@ -42,7 +45,7 @@ async function showStep(view, file, step, redraw) {
     const found = rules.filter((r) => { const text = [...Object.values(r.match), ...Object.values(r.tags)].join(" ").toLowerCase(); return words.every((w) => text.includes(w)); });
     fill(list, table([
       { name: "Line", dtype: "count", cell: (r) => r.line_no },
-      ...step.columns.map((c) => ({ name: heading(c), cell: (r) => r.match[c.col] ?? h("span", { class: "muted" }, "any") })),
+      ...step.columns.map((c) => ({ name: c.name, cell: (r) => r.match[c.col] ?? h("span", { class: "muted" }, "any") })),
       ...tagsOf(file).map((t) => ({ name: t.name, tag: true, cell: (r) => r.tags[t.key] ?? "" })),
       { name: "", actions: true, cell: (r) => h("div", { class: "row-actions" }, iconButton("edit", `Edit line ${r.line_no}`, () => edit(r), "quiet little square"),
         iconButton("trash", `Delete line ${r.line_no}`, () => confirm(`Delete line ${r.line_no}?`, "Months already tagged keep their tags until you rerun them.", "Delete line",
@@ -62,8 +65,9 @@ async function showStep(view, file, step, redraw) {
       h("button", { onclick: () => ruleFileDialog(step, redraw) }, icon("sheet", 16), step.role ? `Load ${FILES[step.role]} file` : "Load Excel"),
       saveButton("Save template", "save_rules_workbook", { step_id: step.id, template: true }),
       rules.length > 0 && saveButton("Save rules to Excel", "save_rules_workbook", { step_id: step.id, template: false })),
+    step.columns.some((c) => c.op === "pattern") && signs(),
     list,
-    h("p", { class: "muted small" }, "When several rules of a step fit a line, the one with the longest text wins, then the one with the most columns filled in. Codes match with or without leading zeros, so a Sub that Excel turned from 00000 into 0 still works. New rules are used on the next upload. For a month already uploaded, use Test run."));
+    h("p", { class: "muted small" }, "When several rules of a step fit a line, the one with the most letters wins, then the one with the most columns filled in. Codes match with or without leading zeros, so a Sub that Excel turned from 00000 into 0 still works. New rules are used on the next upload. For a month already uploaded, use Test run."));
 }
 
 /** Add or change a step: its name, the columns its rules compare, and which lines it looks at. */
@@ -74,7 +78,7 @@ function stepDialog(file, step, ondone) {
   const rows = h("div", { class: "stack tight" }), limits = h("div", {}), message = h("div", {});
   const drawColumns = () => fill(rows, columns.map((c, i) => h("div", { class: "row nowrap" },
     select(meta.columns.map((m) => [m.key, m.name]), c.col, { "aria-label": "Column", onchange: (e) => { c.col = e.target.value; } }),
-    select([["equals", "is"], ["starts_with", "starts with"], ["contains", "contains"]], c.op, { "aria-label": "Comparison", onchange: (e) => { c.op = e.target.value; } }),
+    select([["equals", "is"], ["pattern", "matches text with % and *"]], c.op, { "aria-label": "Comparison", onchange: (e) => { c.op = e.target.value; } }),
     iconButton("close", "Remove this column", () => { columns = columns.filter((_, j) => j !== i); drawColumns(); }))),
   h("div", {}, h("button", { type: "button", class: "quiet little", onclick: () => { columns.push({ col: meta.columns.find((m) => !columns.some((c) => c.col === m.key)).key, op: "equals" }); drawColumns(); } }, icon("plus", 15), "Add a column")));
   const drawScope = () => fill(limits, filterEditor(file, scope, (f) => { scope = f; drawScope(); }, fieldsOf(file).filter((f) => f.tag || f.key.startsWith("c_"))));
@@ -103,11 +107,12 @@ export function ruleDialog({ file, step, rule, line, match, tags, suggestions, o
   if (!into) return toast("Add a step on the Auto tagging page first.", true);
   const body = h("div", { class: "stack" }), message = h("div", {});
   function draw() {
-    fields = into.columns.map((c) => [c, h("input", { value: match[c.col] ?? "", placeholder: "any", autocomplete: "off" })]);
+    fields = into.columns.map((c) => [c, h("input", { value: (line && c.op === "pattern" ? asRule(match[c.col]) : match[c.col]) ?? "", placeholder: "any", autocomplete: "off" })]);
     outputs = tagInputs(file, outputs?.values() || tags, suggestions);
     fill(body, !step && h("label", { class: "field" }, "Step", select(steps.map((s, i) => [String(s.id), `${i + 1}. ${s.name}`]), String(into.id), { onchange: (e) => { into = steps.find((s) => s.id === +e.target.value); draw(); } })),
-      h("h3", {}, "When the line has"), h("div", { class: "row", style: "align-items:flex-end" }, fields.map(([c, input]) => h("label", { class: "field grow" }, heading(c), input))),
-      line && h("p", { class: "small muted" }, "Filled in from the line you selected. Clear a box to match anything, or shorten a “starts with” text to match more lines."),
+      h("h3", {}, "When the line has"), h("div", { class: "row", style: "align-items:flex-end" }, fields.map(([c, input]) => h("label", { class: "field grow" }, c.name, input))),
+      line && h("p", { class: "small muted" }, "Filled in from the line you selected, with % in place of numbers. Clear a box to match anything."),
+      into.columns.some((c) => c.op === "pattern") && signs(),
       h("h3", {}, "Give it"), h("div", { class: "row", style: "align-items:flex-end" }, outputs.el), message);
   }
   draw();

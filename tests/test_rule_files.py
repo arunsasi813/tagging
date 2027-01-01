@@ -15,12 +15,12 @@ BS_TAGS = ("t_account", "t_primary_tag", "t_secondary_tag", "t_forward_sales", "
 
 
 def load(app, name, header, *rows, replace=True):
-    step = app.step("bs", "Mapping" if name == "mapping" else "Starts with")
+    step = app.step("bs", "Mapping" if name == "mapping" else "Starts")
     return app.ok("upload_rules", step_id=step, token=app.send(sheet([header, *rows], name="Sheet1")), replace=replace)
 
 
 def refuse(app, name, header, *rows):
-    step = app.step("bs", "Mapping" if name == "mapping" else "Starts with")
+    step = app.step("bs", "Mapping" if name == "mapping" else "Starts")
     return app.fails("upload_rules", step_id=step, token=app.send(sheet([header, *rows])), replace=True)
 
 
@@ -36,7 +36,7 @@ def test_mapping_goes_by_nominal_and_sub_then_starts_fills_the_rest(app):
     load(app, "mapping", MAPPING,
          ["21010", "00000", "2101000000", "Forward sales", None, None, "Yes", "Creditors"],
          ["21010", "00100", "2101000100", "Forward sales", "Refunds", "Tickets", "Yes", "Creditors"])
-    load(app, "starts", STARTS, ["BS", "UNFLOWN", "Unflown", "Sales"], ["BS", "REFUND", "Not used: Mapping has one", "x"], ["Flown", "UNFLOWN", "Flown only", None])
+    load(app, "starts", STARTS, ["BS", "UNFLOWN%", "Unflown", "Sales"], ["BS", "REFUND%", "Not used: Mapping has one", "x"], ["Flown", "UNFLOWN%", "Flown only", None])
     app.load("bs", gl([bs("21010", "00000", "Unflown tickets"), bs("21010", "00100", "REFUND 7"), bs("21010", "00999", "UNFLOWN"), bs("99999", "00000")]))
     assert app.tags("bs", *BS_TAGS, "status") == [
         ("Forward sales", "Unflown", "Sales", "Yes", "Creditors", "Tagged"),
@@ -46,7 +46,7 @@ def test_mapping_goes_by_nominal_and_sub_then_starts_fills_the_rest(app):
 
 
 def test_one_starts_file_serves_both_and_flown_gets_only_the_primary_tag(app):
-    result = load(app, "starts", STARTS, ["Flown", "FUEL SUR", "Surcharge", "ignored"], ["flown ", "FUEL", "Fuel", None], ["BS", "FUEL", "Accrual", "Fuel"])
+    result = load(app, "starts", STARTS, ["Flown", "FUEL SUR%", "Surcharge", "ignored"], ["flown ", "FUEL%", "Fuel", None], ["BS", "FUEL%", "Accrual", "Fuel"])
     assert counts(result) == {"bs": (1, 0, 0, 0), "flown": (2, 0, 0, 0)}
     app.load("flown", gl([{"Nominal": "40010", "Description": d} for d in ("Fuel Surcharge YQ", "FUEL OTHER", "NO FUEL")]))
     app.load("bs", gl([bs("21010", "00000", "FUEL SURCHARGE")]))
@@ -93,10 +93,10 @@ def test_loading_a_file_again_can_add_or_replace(app):
 
 def test_both_files_come_back_out_in_the_same_layout(app):
     load(app, "mapping", MAPPING, ["21010", "00000", "x", "A", "P", None, "Yes", "MD"])
-    load(app, "starts", STARTS, ["BS", "REF", "Refund", "Ticket"], ["Flown", "PAX", "Passenger", None])
+    load(app, "starts", STARTS, ["BS", "REF%", "Refund", "Ticket"], ["Flown", "%PAX*", "Passenger", None])
     for name, header, rows in (
             ("Mapping", [h for h in MAPPING if h != "Conc"], [("21010", "00000", "A", "P", None, "Yes", "MD")]),
-            ("Starts with", STARTS, [("BS", "REF", "Refund", "Ticket"), ("Flown", "PAX", "Passenger", None)])):
+            ("Starts", STARTS, [("BS", "REF%", "Refund", "Ticket"), ("Flown", "%PAX*", "Passenger", None)])):
         step = app.step("bs", name)
         empty = app.ok("save_rules_workbook", step_id=step, template=True)
         assert Path(empty).name == f"{name.split()[0]} template.xlsx"
@@ -106,23 +106,45 @@ def test_both_files_come_back_out_in_the_same_layout(app):
         again = app.ok("upload_rules", step_id=step, token=app.send(Path(saved).read_bytes()), replace=True)
         assert all(r["added"] == r["updated"] == r["removed"] == 0 and r["unchanged"] == 1 for r in again["loaded"])
     # a rule made in the app can hold more than the Starts file usually has
-    app.rule("bs", "Starts with", {"c_description": "TAX"}, {"t_account": "Taxes"})
-    saved = app.ok("save_rules_workbook", step_id=app.step("flown", "Starts with"), template=False)
+    app.rule("bs", "Starts", {"c_description": "TAX"}, {"t_account": "Taxes"})
+    saved = app.ok("save_rules_workbook", step_id=app.step("flown", "Starts"), template=False)
     assert list(openpyxl.load_workbook(saved).worksheets[0].values)[0] == ("Applicable", "Text", "Account", "Primary Tag", "Secondary Tag")
 
 
-def test_text_can_be_looked_for_anywhere_in_the_description(app):
-    load(app, "starts", STARTS, ["BS", "FUEL", "Short", None], ["BS", "FUEL LEVY", "Long", None])
-    step = {"dataset": "bs", "name": "Starts with", "step_id": app.step("bs", "Starts with")}
-    app.load("bs", gl([bs("1", "0", d) for d in ("FUEL X", "NOV FUEL", "NOV FUEL  LEVY", "NOTHING")]))
-    assert app.tags("bs", "t_primary_tag") == ["Short", None, None, None]
-    app.ok("save_step", **step, columns=[{"col": "c_description", "op": "contains"}])
-    app.ok("rerun", period="2026-11", dataset="bs")
-    assert app.tags("bs", "t_primary_tag") == ["Short", "Short", "Long", None]
-    # the file still loads into the step, and texts of one or two letters are found as well
-    load(app, "starts", STARTS, ["BS", "O", "One letter", None], ["BS", "EVY", "End", None], ["BS", "TH", "Two", None])
-    app.ok("rerun", period="2026-11", dataset="bs")
-    assert app.tags("bs", "t_primary_tag") == [None, "One letter", "End", "Two"]
+DESCRIPTIONS = ["Refund", "REFUND UK", "REFUND  GB UK", "UK REFUND", "AGENT REFUND UK 9", "REFUNDS", "REF1ND", "TAX 5%", None]
+
+
+@pytest.mark.parametrize("text, found", [
+    ("REFUND", ["Refund"]),
+    ("refund%", ["Refund", "REFUND UK", "REFUND  GB UK", "REFUNDS"]),
+    ("%REFUND", ["Refund", "UK REFUND"]),
+    ("%refund%", ["Refund", "REFUND UK", "REFUND  GB UK", "UK REFUND", "AGENT REFUND UK 9", "REFUNDS"]),
+    ("REFUND%UK", ["REFUND UK", "REFUND  GB UK"]),
+    ("%REFUND%UK%", ["REFUND UK", "REFUND  GB UK", "AGENT REFUND UK 9"]),
+    ("REFUND*", ["REFUNDS"]),
+    ("REF*ND", ["Refund", "REF1ND"]),
+    ("******", ["Refund", "REF1ND", "TAX 5%"]),
+    ("REFUND *K", ["REFUND UK"]),
+    ("%5%", ["TAX 5%"]),
+    ("R.FUND", []),
+    ("TAX 5%", ["TAX 5%"]),
+])
+def test_percent_is_any_text_and_star_is_one_character(app, text, found):
+    load(app, "starts", STARTS, ["BS", text, "T", None])
+    app.load("bs", gl([bs("1", "0", d) for d in DESCRIPTIONS]))
+    assert [d for d, tag in zip(DESCRIPTIONS, app.tags("bs", "t_primary_tag")) if tag] == found
+
+
+def test_the_closest_text_wins(app):
+    load(app, "starts", STARTS, ["BS", "%", "Rest", None], ["BS", "FUEL%", "Fuel", None], ["BS", "%FUEL LEVY%", "Levy", None], ["BS", "FUEL LEVY", "Exact", None], ["BS", "FUEL LEVY%", "Starts", None])
+    app.load("bs", gl([bs("1", "0", d) for d in ("FUEL", "NOV FUEL LEVY 2", "FUEL LEVY", "FUEL LEVY 2", "OTHER")]))
+    # the last one fits two rules with the same letters: the higher row in the file wins
+    assert app.tags("bs", "t_primary_tag") == ["Fuel", "Levy", "Exact", "Levy", "Rest"]
+
+
+def test_texts_that_mean_the_same_are_one_rule(app):
+    assert load(app, "starts", STARTS, ["BS", "FUEL%", "A", None], ["BS", " fuel%% ", "A", None])["repeated"] == 1
+    assert "Row 3: is for the same lines as row 2" in refuse(app, "starts", STARTS, ["BS", "FUEL%", "A"], ["BS", "fuel%", "B"])
 
 
 def test_the_steps_the_files_load_into_stay(app):

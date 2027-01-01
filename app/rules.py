@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import db
+from . import db, patterns
 from .db import UserError
 from .defaults import DATASETS, STARTS_FLOWN_TAG
 from .query import Fields, fits
@@ -43,7 +43,7 @@ def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
     if len({c["col"] for c in columns}) != len(columns):
         raise UserError("Each column can be used once per step.")
     for c in columns:
-        if fields[c["col"]].kind != "upload" or c["op"] not in ("equals", "starts_with", "contains"):
+        if fields[c["col"]].kind != "upload" or c["op"] not in ("equals", "pattern"):
             raise UserError("Choose a column from the list.")
     for f in scope:
         if fields[f["col"]].kind == "info":
@@ -51,9 +51,8 @@ def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
     fields.where(scope)
     old = get_step(con, step_id) if step_id is not None else None
     if old:
-        labels = {(c["col"], c["op"]): c["label"] for c in old["columns"] if c.get("label")}
-        labels |= {(c["col"], op): c["label"] for c in old["columns"] if c.get("label") for op in ("starts_with", "contains") if c["op"] != "equals"}
-        columns = [{"col": c["col"], "op": c["op"]} | ({"label": labels[c["col"], c["op"]]} if (c["col"], c["op"]) in labels else {}) for c in columns]
+        labels = {c["col"]: {"label": c["label"]} for c in old["columns"] if c.get("label")}
+        columns = [{"col": c["col"], "op": c["op"]} | labels.get(c["col"], {}) for c in columns]
         needed = {"mapping": "c_nominal", "starts": "c_description"}.get(old["role"])
         if needed and needed not in {c["col"] for c in columns}:
             raise UserError(f"{fields[needed].name} has to stay: the {old['name']} file is loaded into this step.")
@@ -88,13 +87,9 @@ def delete_step(con, step_id):
     db.log(con, f"Deleted the {DATASETS[step['dataset']]} step {step['name']}")
 
 
-def heading(col):
-    return col["name"] + {"starts_with": " starts with", "contains": " contains"}.get(col["op"], "")
-
-
 def file_heading(col):
     """The column's heading in the rule file."""
-    return col.get("label") or heading(col)
+    return col.get("label") or col["name"]
 
 
 def list_rules(con, step_id):
@@ -104,7 +99,7 @@ def list_rules(con, step_id):
 
 
 def _compared(text, op):
-    return norm_code(text) if op == "equals" else norm(text)
+    return norm_code(text) if op == "equals" else patterns.parse(text).text
 
 
 def _key(step, match):
@@ -179,7 +174,8 @@ def write_workbook(con, path, step_id, with_rules):
     book = Writer(path)
     book.table("Starts" if shared else main["name"][:31], headers, ["text"] * len(headers),
                [[r.get(k) for k in keys] for r in rows], added_from=len(headers) - len(tags))
-    compared = {"equals": "be this code; leading zeros do not matter", "starts_with": "begin with this text", "contains": "have this text in it"}
+    compared = {"equals": "be this code; leading zeros do not matter", "pattern": "match this text, see the examples below"}
+    with_signs = any(c["op"] == "pattern" for c in cols.values())
     book.notes("How to fill in", [
         "Starts rules for BS and Flown" if shared else f"{main['name']} rules for {DATASETS[main['dataset']]}",
         "One rule per row. Keep the header row as it is.",
@@ -187,6 +183,7 @@ def write_workbook(con, path, step_id, with_rules):
         *(["Applicable: BS or Flown. For Flown only the Primary Tag is used; it goes into the TAG column."] if shared else []),
         *[f"{file_heading(c)}: the line's {c['name']} must {compared[c['op']]}. Blank means any." for c in cols.values()],
         "Capitals and extra spaces do not matter.",
+        *(["", "% stands for any text and * for any single character:", *(f"{text}     {meaning}" for text, meaning in patterns.HELP)] if with_signs else []),
     ])
     book.close()
 
@@ -209,7 +206,7 @@ def import_workbook(con, path, step_id, replace):
     names = {norm_header(t["name"]): t["key"] for t in db.tag_columns(con, main["dataset"])}
     for step in steps.values():
         for c in step["columns"]:
-            names |= {norm_header(h): c["col"] for h in (c["name"], heading(c), file_heading(c))}
+            names |= {norm_header(h): c["col"] for h in (c["name"], file_heading(c))}
     if shared:
         names["applicable"] = "applicable"
     if main["role"] == "mapping":
@@ -303,27 +300,31 @@ def mapped_nominals(con):
 class Step:
     """One auto tagging step, indexed so that a file line is compared by lookup instead of rule by rule.
 
-    When several rules of a step fit a line, the closest one wins: the one with the longest
-    "starts with" or "contains" text, then the one with the most columns filled in, then the higher line.
+    When several rules of a step fit a line, the closest one wins: the one with the most letters
+    (not counting % and *), an exact text before one with signs, then the one with the most columns
+    filled in, then the higher line.
     """
 
     def __init__(self, con, step, dtypes):
         self.id, self.name, self.scope, self._dtypes = step["id"], step["name"], step["scope"], dtypes
         groups = {}
         for r in list_rules(con, step["id"]):
-            shape, key, inside, length = [], [], [], 0
+            shape, key, others, letters, signs = [], [], [], 0, False
             for c in step["columns"]:
-                want = _compared(r["match"].get(c["col"]), c["op"]) if c["col"] in r["match"] else ""
+                want = r["match"].get(c["col"])
                 if not want:
                     continue
-                shape.append((c["col"], c["op"], 0 if c["op"] == "equals" else len(want)))
-                length += shape[-1][2]
-                (inside if c["op"] == "contains" else key).append(want)
+                if c["op"] == "equals":
+                    shape.append((c["col"], "code", 0))
+                    key.append(norm_code(want))
+                    continue
+                p = patterns.parse(want)
+                shape.append((c["col"], p.kind, p.size))
+                letters, signs = letters + p.size, signs or p.kind != "exact"
+                others.append(p) if p.kind == "other" else key.append(p.start)
             if shape:
-                table = groups.setdefault(((-length, -len(shape)), tuple(shape)), {})
-                # Rules that look inside a text are found by the first three letters they look for.
-                start = inside[0][:3] if inside and len(inside[0]) >= 3 else ""
-                table.setdefault(tuple(key), {}).setdefault(start, []).append((r, inside))
+                table = groups.setdefault(((-letters, signs, -len(shape)), tuple(shape)), {})
+                table.setdefault(tuple(key), {}).setdefault(others[0].clue if others else "", []).append((r, others))
         self.groups = [(rank, shape, table) for (rank, shape), table in sorted(groups.items(), key=lambda g: g[0])]
         self.cols = sorted({col for _, shape, _ in self.groups for col, _, _ in shape} | {f["col"] for f in self.scope})
         self._memo = {}
@@ -344,19 +345,21 @@ class Step:
         for rank, shape, table in self.groups:
             if found and rank != found_rank:
                 break
-            key = tuple(codes[col] if op == "equals" else texts[col][:cut] for col, op, cut in shape if op != "contains")
-            by_start = table.get(key)
-            if not by_start:
+            key = tuple(
+                codes[col] if kind == "code" else texts[col][:size] if kind == "start" else texts[col]
+                for col, kind, size in shape if kind != "other")
+            by_clue = table.get(key)
+            if not by_clue:
                 continue
-            where = [texts[col] for col, op, _ in shape if op == "contains"]
-            starts = {""}
+            where = [texts[col] for col, kind, _ in shape if kind == "other"]
+            clues = {""}
             if where:
                 if where[0] not in pieces:
                     pieces[where[0]] = {where[0][i:i + 3] for i in range(len(where[0]))}
-                starts |= pieces[where[0]]
-            for start in by_start.keys() & starts:
-                for rule, inside in by_start[start]:
-                    if all(t in w for t, w in zip(inside, where)) and (found is None or rule["line_no"] < found["line_no"]):
+                clues |= pieces[where[0]]
+            for clue in by_clue.keys() & clues:
+                for rule, others in by_clue[clue]:
+                    if all(p.fits(w) for p, w in zip(others, where)) and (found is None or rule["line_no"] < found["line_no"]):
                         found, found_rank = rule, rank
         return found
 

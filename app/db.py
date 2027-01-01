@@ -15,7 +15,7 @@ from pathlib import Path
 from . import defaults
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = 3
+VERSION = 4
 _write_lock = threading.RLock()
 
 
@@ -120,7 +120,7 @@ def log(con, text):
 
 
 def init():
-    from .upgrade import upgrade_from_1, upgrade_from_2
+    from .upgrade import upgrade_from_1, upgrade_from_2, upgrade_from_3
     for folder in (data_dir(), data_dir() / "staging"):
         folder.mkdir(parents=True, exist_ok=True)
     with connect() as con:
@@ -132,6 +132,8 @@ def init():
         upgrade_from_1()
     elif version == 2:
         upgrade_from_2()
+    elif version == 3:
+        upgrade_from_3()
     elif version > VERSION:
         raise UserError("This data folder was made by a newer version of the app. Update the app to open it.")
 

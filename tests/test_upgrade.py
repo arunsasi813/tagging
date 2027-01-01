@@ -66,7 +66,7 @@ def test_upgrade_keeps_everything(tmp_path, monkeypatch):
     keys = ("row_no", "c_nominal", "c_description", "c_accounted_value_sum", "c_gl_date", "c_input_date", "t_tag", "tagged_by")
     assert [tuple(r[k] for k in keys) for r in app.lines()["rows"]] == [
         (2, "4001", "SALE", 10.5, "2026-11-01", "2026-11-01 09:30:00", "Pax", "Mapping"),
-        (3, "4002", "FUEL 9", -2, "2026-11-30", None, "Fuel", "Starts with"),
+        (3, "4002", "FUEL 9", -2, "2026-11-30", None, "Fuel", "Starts"),
         (5, "4003", None, None, None, None, "Mine", "Manual")]
     assert app.ok("test_run", period="2026-11", dataset="flown")["difference_count"] == 0  # the rules came along
     assert [(u["filename"], u["state"]) for u in app.ok("history")["uploads"]] == [("new.xlsx", "active"), ("old.xlsx", "replaced")]
@@ -115,8 +115,8 @@ def test_unused_guesses_make_way_for_the_real_rule_files(tmp_path, monkeypatch):
     version_2(tmp_path, monkeypatch)
     db.init()
     assert steps(App(tmp_path)) == {
-        "flown": [("Starts with", "starts", ["c_description"])],
-        "bs": [("Mapping", "mapping", ["c_nominal", "c_sub_nominal"]), ("Starts with", "starts", ["c_description"])]}
+        "flown": [("Starts", "starts", ["c_description"])],
+        "bs": [("Mapping", "mapping", ["c_nominal", "c_sub_nominal"]), ("Starts", "starts", ["c_description"])]}
 
 
 def test_rules_already_made_keep_working(tmp_path, monkeypatch):
@@ -127,10 +127,37 @@ def test_rules_already_made_keep_working(tmp_path, monkeypatch):
     db.init()
     app = App(tmp_path)
     assert steps(app) == {
-        "flown": [("Mapping", None, ["c_nominal", "c_sub_nominal", "c_analysis_key"]), ("Starts with", "starts", ["c_description"])],
-        "bs": [("Mapping", "mapping", ["c_nominal", "c_sub_nominal", "c_analysis_key"]), ("Starts with", "starts", ["c_description"])]}
+        "flown": [("Mapping", None, ["c_nominal", "c_sub_nominal", "c_analysis_key"]), ("Starts", "starts", ["c_description"])],
+        "bs": [("Mapping", "mapping", ["c_nominal", "c_sub_nominal", "c_analysis_key"]), ("Starts", "starts", ["c_description"])]}
     app.load("flown", gl([{"Nominal": "4001", "Financial Year": 2026}]))
     assert app.tags("flown", "t_tag", "c_financial_year") == [("Pax", 2026)]
     content = sheet([["Nominal", "Sub", "Account"], ["2101", "000", "B"]])  # the real file has no Analysis Key
     result = app.ok("upload_rules", step_id=3, token=app.send(content), replace=False)
     assert result["loaded"][0]["added"] == 1
+
+
+def version_3(app, *texts, op="starts_with"):
+    """Rules as the third version kept them: the step said "starts with" or "contains", not the text."""
+    with db.transaction() as con:
+        con.execute("DELETE FROM rules")
+        con.execute("UPDATE steps SET name = 'Starts with', columns = ? WHERE role = 'starts'",
+                    (json.dumps([{"col": "c_description", "op": op, "label": "Text"}]),))
+        for text in texts:
+            rule(con, app_step(con), {"c_description": text}, {"t_primary_tag": text})
+        con.execute("PRAGMA user_version = 3")
+    db.init()
+    return [r["match"]["c_description"] for r in app.ok("get_rules", step_id=app.step("bs", "Starts"))]
+
+
+def app_step(con):
+    return con.execute("SELECT id FROM steps WHERE dataset = 'bs' AND role = 'starts'").fetchone()[0]
+
+
+def test_texts_without_signs_keep_finding_the_same_lines(app):
+    assert version_3(app, "FUEL", "TAX GB") == ["FUEL%", "TAX GB%"]
+    assert version_3(app, "FUEL", op="contains") == ["%FUEL%"]
+    assert app.ok("meta")["steps"]["bs"][1]["columns"] == [{"col": "c_description", "op": "pattern", "label": "Text", "name": "Description"}]
+
+
+def test_texts_from_a_file_that_uses_the_signs_stay_as_they_are(app):
+    assert version_3(app, "FUEL", "TAX%", "%GB") == ["FUEL", "TAX%", "%GB"]

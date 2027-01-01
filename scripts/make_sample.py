@@ -15,7 +15,7 @@ from app.defaults import UPLOAD_COLUMNS  # noqa: E402
 
 HEADERS = [name for name, _, _ in UPLOAD_COLUMNS]
 DATES = {"Currency Conv Date", "Gl Date", "Transaction Date", "Invoice Date"}
-# nominal, sub nominal, analysis key, start of the description
+# nominal, sub nominal, analysis key, description (a number is added to each line)
 FLOWN = [
     ("40010", "00000", "00PAX", "PAX REVENUE LHR-JFK"), ("40010", "00000", "00PAX", "PAX REVENUE LGW-DXB"),
     ("40010", "00100", "00BAG", "EXCESS BAGGAGE COUNTER"), ("40020", "00000", "00CGO", "CARGO UPLIFT AWB"),
@@ -40,11 +40,12 @@ MAPPING = [
     ("21050", 0, "Taxes payable", "Taxes", "", "No", "Other creditors"), ("13010", 0, "Agents receivable", "", "", "No", "Debtors"),
     ("13020", 0, "Cards receivable", "", "", "No", "Debtors"), ("22000", 0, "Suspense", "", "", "No", "Other creditors"),
 ]
+# % stands for any text and * for any single character.
 STARTS = [
-    ("BS", "UNFLOWN", "Unflown", "Tickets"), ("BS", "TAXES PAYABLE GB", "", "UK"), ("BS", "TAXES PAYABLE US", "", "US"),
-    ("BS", "BSP", "BSP", "UK"), ("BS", "ARC", "ARC", "US"),
-    ("Flown", "PAX REVENUE", "Passenger", ""), ("Flown", "EXCESS BAGGAGE", "Ancillary", ""), ("Flown", "CARGO", "Cargo", ""),
-    ("Flown", "FUEL SURCHARGE", "Surcharges", ""), ("Flown", "CARRIER", "Surcharges", ""),
+    ("BS", "UNFLOWN%", "Unflown", "Tickets"), ("BS", "TAXES % GB *%", "", "UK"), ("BS", "TAXES % US ****", "", "US"),
+    ("BS", "BSP%", "BSP", "UK"), ("BS", "ARC%", "ARC", "US"),
+    ("Flown", "PAX REVENUE%", "Passenger", ""), ("Flown", "%BAGGAGE%", "Ancillary", ""), ("Flown", "CARGO%", "Cargo", ""),
+    ("Flown", "%SURCHARGE Y* %", "Surcharges", ""),
 ]
 
 
