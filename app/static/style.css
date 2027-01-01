@@ -215,9 +215,9 @@ th.actions { z-index: 3; }
 
 /* ---------------------------------------------------------------- overview: two boarding passes */
 .passes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 470px), 1fr)); gap: 22px; }
-.pass { --cut: 196px; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--cut); background: var(--accent); color: #fff; border-radius: 28px; box-shadow: 0 22px 50px color-mix(in srgb, var(--accent), transparent 68%); overflow: hidden; }
+.pass { --cut: 196px; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) var(--cut); color: #fff;
+  background: radial-gradient(circle 13px at calc(100% - var(--cut)) 0, #0000 96%, var(--accent)) top / 100% 51% no-repeat, radial-gradient(circle 13px at calc(100% - var(--cut)) 100%, #0000 96%, var(--accent)) bottom / 100% 51% no-repeat; border-radius: 28px; box-shadow: 0 22px 50px color-mix(in srgb, var(--accent), transparent 68%); overflow: hidden; }
 .pass::before { content: ""; position: absolute; right: var(--cut); top: 22px; bottom: 22px; border-left: 2.5px dashed #ffffff66; translate: 1px 0; }
-.pass::after { content: ""; position: absolute; right: calc(var(--cut) - 14px); top: -14px; bottom: -14px; width: 28px; pointer-events: none; background: radial-gradient(circle 14px at 50% 0, var(--page) 98%, #0000) top / 28px 28px no-repeat, radial-gradient(circle 14px at 50% 100%, var(--page) 98%, #0000) bottom / 28px 28px no-repeat; background-position: 0 0, 0 100%; }
 .pass .trip { padding: 24px 26px 22px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .pass .big { font-size: 34px; }
 .pass .stub { padding: 24px 22px 20px 26px; display: flex; flex-direction: column; gap: 12px; }
@@ -238,7 +238,7 @@ th.actions { z-index: 3; }
 .pass .from { font-size: 13.5px; color: #ffffffd9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .barcode { height: 26px; margin-top: auto; background: linear-gradient(90deg, #fff 2px, #0000 2px 5px, #fff 5px 6px, #0000 6px 9px, #fff 9px 13px, #0000 13px 15px, #fff 15px 16px, #0000 16px 20px, #fff 20px 23px, #0000 23px 25px, #fff 25px 26px, #0000 26px 31px) 0 0 / 31px 100%; opacity: .85; }
 .pass.missing { grid-template-columns: 1fr; background: var(--soft); color: var(--ink); box-shadow: none; }
-.pass.missing::before, .pass.missing::after { display: none; }
+.pass.missing::before { display: none; }
 .pass.missing button.primary { background: var(--accent); color: #fff; }
 .beside-wide { display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px; align-items: start; }
 @media (min-width: 1620px) { .beside-wide { grid-template-columns: minmax(0, 2.2fr) minmax(280px, 1fr); } .activity { grid-template-columns: 1fr; } }
@@ -286,7 +286,7 @@ th.actions { z-index: 3; }
 .work .scroll { box-shadow: none; border-radius: 0; max-height: max(330px, calc(100vh - 372px)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .work th, .work td { padding-inline: 9px; }
 .work th:first-child, .work td:first-child { padding-left: 20px; }
-.work th.num { white-space: normal; min-width: 104px; line-height: 1.25; }
+.work th.num { white-space: normal; line-height: 1.25; }
 .work th.num button { white-space: normal; text-align: right; }
 .work .empty { box-shadow: none; }
 .inspector { position: sticky; top: 18px; display: flex; flex-direction: column; gap: 16px; max-height: calc(100vh - 36px); overflow-y: auto; scrollbar-width: none; margin: -20px -16px; padding: 20px 16px; }
