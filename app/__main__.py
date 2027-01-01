@@ -11,9 +11,17 @@ from .bridge import Bridge
 from .desk import TITLE, Desk
 
 
+def take_splash_away():
+    try:
+        import pyi_splash  # only exists inside the .exe
+    except ImportError:
+        return
+    pyi_splash.close()
+
+
 def main():
     log.begin()
-    print(f"\n  {TITLE} {__version__} is starting.\n  Leave this window open while you use the app.\n", flush=True)
+    print(f"\n  {db.now()}  {TITLE} {__version__} is starting.\n  Leave this window open while you use the app.\n", flush=True)
     db.before_change = folder.check_still_ours
 
     # Some Windows PCs have .js registered as plain text, and pages refuse scripts served that way.
@@ -22,6 +30,7 @@ def main():
         webview.settings["REMOTE_DEBUGGING_PORT"] = int(os.environ["TAGGING_DEBUG_PORT"])
     desk = Desk()
     desk.open_main(Bridge(desk))  # the page's first call (actions.start) opens the data folder
+    desk.main.events.shown += take_splash_away
     try:
         webview.start(gui="qt" if sys.platform == "linux" else None)
     except webview.errors.WebViewException as e:

@@ -65,6 +65,7 @@ def start():
             folder.open_folder(folder.expected())
         except UserError as e:
             problem = e.message
+    print(f"  {db.now()}  Window ready. Data folder: {folder.state()['path'] or 'not chosen yet'}. {problem or ''}", flush=True)
     return folder.state() | {"problem": problem, "ui": folder.remembered().get("ui", {})}
 
 

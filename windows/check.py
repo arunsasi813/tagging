@@ -31,12 +31,29 @@ def desktop(name):
         f"$g.CopyFromScreen($s.Location,[System.Drawing.Point]::Empty,$s.Size); $b.Save('{(SHOTS / name).resolve()}.png')")
 
 
-def keys(title, *presses):
-    """Type into a window of Windows itself, such as Save as."""
-    done = powershell(
-        f"$w=New-Object -ComObject wscript.shell; foreach($i in 1..40){{ if($w.AppActivate('{title}')){{break}}; Start-Sleep -Milliseconds 250 }}; "
-        "Start-Sleep -Milliseconds 700; " + "; ".join(f"$w.SendKeys('{p}'); Start-Sleep -Milliseconds 500" for p in presses) + "; 'typed'")
-    assert done.endswith("typed"), done
+def answer(title, text, box):
+    """Fill in a window of Windows itself and press its main button. `box` is the number of its text box."""
+    user = ctypes.windll.user32
+    user.FindWindowW.restype = user.SendMessageW.restype = ctypes.c_void_p
+    user.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_wchar_p]
+    end = time.time() + 20
+    while not (window := user.FindWindowW("#32770", title)):
+        assert time.time() < end, f"the {title} window did not open"
+        time.sleep(0.2)
+    time.sleep(1)
+    parts = {}
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def look(handle, _):
+        name = ctypes.create_unicode_buffer(100)
+        user.GetClassNameW(ctypes.c_void_p(handle), name, 100)
+        parts[name.value, user.GetDlgCtrlID(ctypes.c_void_p(handle))] = handle
+        return True
+    user.EnumChildWindows(ctypes.c_void_p(window), look, None)
+    assert ("Edit", box) in parts, sorted(parts)
+    user.SendMessageW(parts["Edit", box], 0x000C, None, text)  # set the text
+    time.sleep(0.5)
+    user.SendMessageW(parts["Button", 1], 0x00F5, None, None)  # press the button
 
 
 class Pc:
@@ -115,7 +132,7 @@ def main(play):
     page.get_by_role("button", name="Choose the folder").click(no_wait_after=True)
     time.sleep(3)
     desktop("choose-folder")
-    keys("Select Folder", str(SHARE), "{ENTER}", "{ENTER}")
+    answer("Select Folder", str(SHARE), 1152)
     page.wait_for_selector("nav a", state="visible", timeout=60_000)
     remembered = json.loads((ana.settings / "Month-end tagging" / "settings.json").read_text())["folder"]
     print("folder chosen in the window:", remembered, flush=True)
@@ -162,7 +179,7 @@ def main(play):
     time.sleep(2)
     desktop("save-as")
     saved = Path(tempfile.mkdtemp()) / "from the app.xlsx"
-    keys("Save As", "%n", str(saved), "{ENTER}")
+    answer("Save As", str(saved), 1001)
     page.get_by_text("Saved to").wait_for(timeout=30_000)
     assert saved.exists() and saved.stat().st_size > 50_000
     ana.shot("overview")

@@ -25,6 +25,8 @@ unused = re.compile(r"arrow_(flight|substrait)|_flight|_substrait|_gcsfs|_s3fs|_
 work.binaries = [b for b in work.binaries if not ("pyarrow" in b[0].lower() and unused.search(b[0]))]
 work.datas = [d for d in work.datas if not ("pyarrow" in d[0].lower() and unused.search(d[0]))]
 
+# Shown while the .exe unpacks itself; app/__main__.py takes it away when the window is there.
+splash = Splash(str(ROOT / "windows" / "splash.png"), binaries=work.binaries, datas=work.datas, always_on_top=False)
 EXE(
-    PYZ(work.pure), work.scripts, work.binaries, work.datas,
+    PYZ(work.pure), work.scripts, work.binaries, work.datas, splash, splash.binaries,
     name=NAME, icon=str(ROOT / "windows" / "icon.ico"), version=about, console=False, upx=False)
