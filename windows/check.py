@@ -39,8 +39,8 @@ def keys(title, *presses):
     assert done.endswith("typed"), done
 
 
-def answer(title, text, box):
-    """Fill in a window of Windows itself and press its main button. `box` is the number of its text box."""
+def answer(title, text=None, box=None):
+    """Press the main button of a window of Windows itself, after filling in its text box number `box`."""
     user = ctypes.windll.user32
     user.FindWindowW.restype = user.SendMessageW.restype = ctypes.c_void_p
     user.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_wchar_p]
@@ -58,9 +58,10 @@ def answer(title, text, box):
         parts[name.value, user.GetDlgCtrlID(ctypes.c_void_p(handle))] = handle
         return True
     user.EnumChildWindows(ctypes.c_void_p(window), look, None)
-    assert ("Edit", box) in parts, sorted(parts)
-    user.SendMessageW(parts["Edit", box], 0x000C, None, text)  # set the text
-    time.sleep(0.5)
+    if text:
+        assert ("Edit", box) in parts, sorted(parts)
+        user.SendMessageW(parts["Edit", box], 0x000C, None, text)  # set the text
+        time.sleep(0.5)
     user.SendMessageW(parts["Button", 1], 0x00F5, None, None)  # press the button
 
 
@@ -190,10 +191,12 @@ def main(play):
     page.get_by_role("button", name="Save to Excel").first.click(no_wait_after=True)
     time.sleep(2)
     desktop("save-as")
-    saved = Path(tempfile.mkdtemp()) / "from the app.xlsx"
-    answer("Save As", str(saved), 1001)
-    page.get_by_text("Saved to").first.wait_for(timeout=30_000)
-    assert saved.exists() and saved.stat().st_size > 50_000
+    answer("Save As")
+    toast = page.get_by_text("Saved to").first
+    toast.wait_for(timeout=30_000)
+    saved = Path(toast.inner_text().removeprefix("Saved to "))
+    print("saved with Save as:", saved, f"{saved.stat().st_size / 1e6:.1f} MB", flush=True)
+    assert saved.stat().st_size > 50_000
     ana.shot("overview")
 
     # A colleague on another PC, while Ana still has it open.

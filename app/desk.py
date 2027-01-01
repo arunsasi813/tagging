@@ -17,6 +17,7 @@ class Desk:
 
     def __init__(self):
         self.main = self.search = None
+        self._pinned = True
 
     def open_main(self, bridge):
         self._bridge = bridge
@@ -38,19 +39,29 @@ class Desk:
         if self.search:
             self.search.destroy()
 
+    def _ask(self, kind, **options):
+        """Open one of Windows' own file windows. The search window steps back meanwhile, or it would cover the buttons."""
+        if self.search and self._pinned:
+            self.search.on_top = False
+        try:
+            chosen = self.main.create_file_dialog(kind, **options)
+        finally:
+            if self.search and self._pinned:
+                self.search.on_top = True
+        return chosen if isinstance(chosen, str) or not chosen else chosen[0]
+
     def ask_where(self, name):
         downloads = Path.home() / "Downloads"
-        chosen = self.main.create_file_dialog(
+        return self._ask(
             webview.FileDialog.SAVE, directory=str(downloads if downloads.exists() else Path.home()),
             save_filename=name, file_types=("Excel workbook (*.xlsx)",))
-        return chosen if isinstance(chosen, str) or not chosen else chosen[0]
 
     def choose_folder(self):
         """Ask for a data folder and open it. Returns where the data is now, or None when cancelled."""
-        chosen = self.main.create_file_dialog(webview.FileDialog.FOLDER)
+        chosen = self._ask(webview.FileDialog.FOLDER)
         if not chosen:
             return None
-        folder.choose(chosen if isinstance(chosen, str) else chosen[0])
+        folder.choose(chosen)
         if self.search:
             self.search.destroy()
         return folder.state()
@@ -61,6 +72,7 @@ class Desk:
             self.search.evaluate_js(f"window.searchFor({json.dumps(request)})")
             self.search.restore()
             return
+        self._pinned = True
         self.search = webview.create_window(
             "Search tagged lines", f"{PAGES / 'search.html'}#{quote(json.dumps(request), safe='')}", js_api=self._bridge,
             min_size=(460, 420), on_top=True, **self._beside_main(640, 720), text_select=True, zoomable=True, background_color="#F6F7F9")
@@ -82,6 +94,7 @@ class Desk:
 
     def pin_search(self, on):
         """Keep the search window above the main one, or let it go behind."""
+        self._pinned = on
         if self.search:
             self.search.on_top = on
 
