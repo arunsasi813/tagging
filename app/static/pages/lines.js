@@ -196,11 +196,13 @@ export async function render(root) {
   let counting = 0;
   async function drawAccept() {
     const mine = ++counting;
+    if (!data.counts.to_tag) return fill(acceptBar), (acceptBar.className = "");
+    // The bar takes its place straight away, so that the list does not move under the mouse when the count arrives.
+    acceptBar.className = "panel toolbar";
+    if (!acceptBar.hasChildNodes()) fill(acceptBar, h("div", { class: "row" }, icon("idea"), h("span", { class: "muted" }, "Looking for suggestions from past tagging…")), h("button", { disabled: true }, "…"));
     const selection = { ...query(), batch: data.batch, expected: 0 };
     const { lines: n } = await api("count_suggestions", { selection, percent: view.accept }).catch(() => ({ lines: 0 }));
     if (mine !== counting) return;
-    if (!data.counts.to_tag || (!n && !(data.rows || data.groups).some((r) => r.suggestion))) return fill(acceptBar), (acceptBar.className = "");
-    acceptBar.className = "panel toolbar";
     const number = h("input", { type: "number", class: "percent", min: 50, max: 100, value: view.accept, "aria-label": "Lowest percentage to accept", onchange: () => { view.accept = Math.min(100, Math.max(50, Math.round(+number.value) || 95)); drawAccept(); } });
     fill(acceptBar, h("div", { class: "row" }, icon("idea"), h("strong", {}, "Suggestions from past tagging that are at least"), number, h("strong", {}, "% sure")),
       h("button", { class: n ? "primary" : "", disabled: !n, onclick: () => confirm(`Accept ${n === 1 ? "1 suggestion" : `${count(n)} suggestions`}?`, `Each line gets its own suggested tag. Only suggestions of ${view.accept}% or more are used, and tags a line already has are kept.`, `Tag ${lines(n)}`,
