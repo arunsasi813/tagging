@@ -179,8 +179,8 @@ def main(play):
 
     nav(page, "Upload")
     page.get_by_text("Choose the Flown file").wait_for()
-    page.get_by_label("Year").select_option("2026")
-    page.get_by_label("Month").select_option("10")
+    page.get_by_label("Year", exact=True).select_option("2026")
+    page.get_by_label("Month", exact=True).select_option("10")
     for n, file in enumerate(("Flown", "BS")):
         began = time.time()
         page.locator(".drop input").first.set_input_files(SAMPLE / f"{file} 2026-10.xlsx")
