@@ -76,7 +76,7 @@ class Pc:
                 assert time.time() - began < 90 and self.process.poll() is None, f"{self.name}: no window.\n{self.log()}"
                 time.sleep(0.3)
         self.page.wait_for_selector("h1", timeout=60_000)
-        print(f"{self.name}: window ready after {time.time() - began:.1f} s", flush=True)
+        print(f"{self.name}: window ready after {time.time() - began:.1f} s. Started {time.strftime('%H:%M:%S', time.localtime(began))}; its log says:\n{self.log()}", flush=True)
 
     def find(self, part):
         return next(p for c in self.browser.contexts for p in c.pages if part in p.url)
@@ -112,7 +112,7 @@ class Pc:
 def load_rules(page, n, name):
     page.locator(".rule-file button").nth(n).click()
     page.locator("dialog input[type=file]").set_input_files(SAMPLE / name)
-    page.get_by_role("button", name="Load file").click()
+    page.locator("dialog").get_by_role("button", name="Load file").click()
     page.locator("dialog").wait_for(state="detached")
 
 
@@ -159,14 +159,14 @@ def main(play):
     page.locator(".tagbar input").first.fill("Interline")
     began = time.time()
     page.locator(".tagbar button.primary").click()
-    page.get_by_text("lines tagged.").wait_for()
+    page.get_by_text("lines tagged.").first.wait_for()
     print(f"tagging a group on the share took {time.time() - began:.1f} s", flush=True)
     page.wait_for_timeout(800)
     page.get_by_role("button", name="Lines", exact=True).click()
     page.wait_for_selector(".clickable tbody tr")
     ana.shot("tag-lines")
 
-    page.get_by_role("button", name="Search tagged lines").click()
+    page.get_by_role("button", name="Search tagged lines").first.click()
     time.sleep(3)
     search = ana.find("search.html")
     search.get_by_label("Search tagged lines").fill("interline")
@@ -180,7 +180,7 @@ def main(play):
     desktop("save-as")
     saved = Path(tempfile.mkdtemp()) / "from the app.xlsx"
     answer("Save As", str(saved), 1001)
-    page.get_by_text("Saved to").wait_for(timeout=30_000)
+    page.get_by_text("Saved to").first.wait_for(timeout=30_000)
     assert saved.exists() and saved.stat().st_size > 50_000
     ana.shot("overview")
 
@@ -189,7 +189,7 @@ def main(play):
     (ben.settings / "Month-end tagging").mkdir()
     (ben.settings / "Month-end tagging" / "settings.json").write_text(json.dumps({"folder": str(SHARE)}))
     ben.start()
-    ben.page.get_by_text("already open by").wait_for()
+    ben.page.get_by_text("already open by").first.wait_for()
     ben.shot("in-use")
     print("Ben sees:", ben.page.locator(".note.bad").inner_text(), flush=True)
 
@@ -202,7 +202,7 @@ def main(play):
     ana.page.wait_for_selector(".left-to-do")
     print("after starting again:", ana.page.locator(".left-to-do").all_inner_texts(), flush=True)
     nav(ana.page, "Settings")
-    ana.page.get_by_role("button", name="Data folder").click()
+    ana.page.get_by_role("button", name="Data folder", exact=True).click()
     ana.shot("settings")
     ana.close()
     print("log:\n" + ana.log())
