@@ -73,7 +73,7 @@ export async function render(root) {
           h("button", { onclick: () => run(d, preview) }, "Preview"), h("button", { class: "quiet", onclick: () => open(report.id ? report : reports[0]) }, "Cancel")));
     }
     draw();
-    fill(view, h("h2", {}, report.id ? "Edit report" : "New report"), h("div", { class: "panel" }, form), preview);
+    fill(view, h("div", { class: "panel stack" }, h("h2", {}, report.id ? "Edit report" : "New report"), form), preview);
     name.focus();
   }
 
