@@ -163,6 +163,7 @@ def main(play):
 
     nav(page, "Upload files")
     page.get_by_role("button", name="Past tagged data").click()
+    page.get_by_text("Choose tagged Flown files").wait_for()
     for n, file in enumerate(("Flown", "BS")):
         began = time.time()
         page.locator(".drop input").nth(n).set_input_files(next(SAMPLE.glob(f"Past {file}*.xlsx")))
@@ -177,6 +178,7 @@ def main(play):
     ana.shot("compare")
 
     nav(page, "Upload files")
+    page.get_by_text("Choose the Flown file").wait_for()
     page.get_by_label("Year").select_option("2026")
     page.get_by_label("Month").select_option("10")
     for n, file in enumerate(("Flown", "BS")):
