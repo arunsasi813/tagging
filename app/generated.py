@@ -11,7 +11,7 @@ from .workbook import Writer
 class Sheet:
     """A finished table: what goes on screen, into Excel, and into the history."""
 
-    def __init__(self, title, headers, types, rows, total=None, decimals=2, intro=(), added_from=None):
+    def __init__(self, title, headers, types, rows, total=None, decimals=None, intro=(), added_from=None):
         self.title, self.headers, self.types, self.total = title, list(headers), list(types), total
         self.rows, self.decimals, self.intro, self.added_from = list(rows), decimals, list(intro), added_from
 

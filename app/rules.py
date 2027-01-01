@@ -1,19 +1,21 @@
 """Auto tagging steps, and the rule lines each step holds."""
 import json
+import re
 
 from . import db
 from .db import UserError
-from .defaults import DATASETS
+from .defaults import DATASETS, STARTS_FLOWN_TAG
 from .query import Fields, fits
-from .values import norm, norm_header, to_text
+from .values import norm, norm_code, norm_header, to_text
 from .workbook import Writer, read_table
 
 
 def list_steps(con, dataset):
     names = {c["key"]: c["name"] for c in db.upload_columns(con)}
-    counts = dict(con.execute("SELECT step_id, COUNT(*) FROM rules WHERE active = 1 GROUP BY step_id").fetchall())
+    loaded = {r[0]: r for r in con.execute("SELECT step_id, COUNT(*), MAX(updated_at) FROM rules WHERE active = 1 GROUP BY step_id")}
     return [
-        {"id": s["id"], "name": s["name"], "on": s["state"] == "on", "scope": json.loads(s["scope"]), "rules": counts.get(s["id"], 0),
+        {"id": s["id"], "name": s["name"], "on": s["state"] == "on", "scope": json.loads(s["scope"]), "role": s["role"],
+         "rules": loaded[s["id"]][1] if s["id"] in loaded else 0, "updated_at": loaded[s["id"]][2] if s["id"] in loaded else None,
          "columns": [c | {"name": names.get(c["col"], c["col"])} for c in json.loads(s["columns"])]}
         for s in con.execute(
             "SELECT * FROM steps WHERE dataset = ? AND state <> 'deleted' ORDER BY position, id", (db.check_dataset(dataset),))]
@@ -41,13 +43,20 @@ def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
     if len({c["col"] for c in columns}) != len(columns):
         raise UserError("Each column can be used once per step.")
     for c in columns:
-        if fields[c["col"]].kind != "upload" or c["op"] not in ("equals", "starts_with"):
+        if fields[c["col"]].kind != "upload" or c["op"] not in ("equals", "starts_with", "contains"):
             raise UserError("Choose a column from the list.")
     for f in scope:
         if fields[f["col"]].kind == "info":
             raise UserError(f"{fields[f['col']].name} cannot be used to limit a step.")
     fields.where(scope)
-    if step_id is not None:
+    old = get_step(con, step_id) if step_id is not None else None
+    if old:
+        labels = {(c["col"], c["op"]): c["label"] for c in old["columns"] if c.get("label")}
+        labels |= {(c["col"], op): c["label"] for c in old["columns"] if c.get("label") for op in ("starts_with", "contains") if c["op"] != "equals"}
+        columns = [{"col": c["col"], "op": c["op"]} | ({"label": labels[c["col"], c["op"]]} if (c["col"], c["op"]) in labels else {}) for c in columns]
+        needed = {"mapping": "c_nominal", "starts": "c_description"}.get(old["role"])
+        if needed and needed not in {c["col"] for c in columns}:
+            raise UserError(f"{fields[needed].name} has to stay: the {old['name']} file is loaded into this step.")
         kept, used = {c["col"] for c in columns}, {}
         for r in list_rules(con, step_id):
             for c in r["match"]:
@@ -56,12 +65,12 @@ def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
         if used:
             raise UserError("Still in use: " + ", ".join(
                 f"{fields[c].name} is filled in on {db.plural(n, 'line')}" for c, n in used.items()) + ". Clear it there first.")
-    stored = (name, json.dumps([{"col": c["col"], "op": c["op"]} for c in columns]), json.dumps(scope), "on" if on else "off")
+    stored = (name, json.dumps(columns), json.dumps(scope), "on" if on else "off")
     if step_id is None:
         return con.execute(
             "INSERT INTO steps(name, columns, scope, state, dataset, position) "
             "SELECT ?, ?, ?, ?, ?, ifnull(max(position), -1) + 1 FROM steps WHERE dataset = ?", (*stored, dataset, dataset)).lastrowid
-    con.execute("UPDATE steps SET name = ?, columns = ?, scope = ?, state = ? WHERE id = ?", (*stored, get_step(con, step_id)["id"]))
+    con.execute("UPDATE steps SET name = ?, columns = ?, scope = ?, state = ? WHERE id = ?", (*stored, step_id))
     return step_id
 
 
@@ -73,12 +82,19 @@ def order_steps(con, dataset, ids):
 
 def delete_step(con, step_id):
     step = get_step(con, step_id)
+    if step["role"]:
+        raise UserError(f"The {step['name']} file is loaded into this step, so it cannot be deleted. You can switch it off instead.")
     con.execute("UPDATE steps SET state = 'deleted' WHERE id = ?", (step_id,))
     db.log(con, f"Deleted the {DATASETS[step['dataset']]} step {step['name']}")
 
 
 def heading(col):
-    return f"{col['name']} starts with" if col["op"] == "starts_with" else col["name"]
+    return col["name"] + {"starts_with": " starts with", "contains": " contains"}.get(col["op"], "")
+
+
+def file_heading(col):
+    """The column's heading in the rule file."""
+    return col.get("label") or heading(col)
 
 
 def list_rules(con, step_id):
@@ -87,9 +103,14 @@ def list_rules(con, step_id):
         for r in con.execute("SELECT * FROM rules WHERE step_id = ? AND active = 1 ORDER BY line_no", (step_id,))]
 
 
-def _key(match):
-    """Two lines with the same key would compete for the same file lines."""
-    return tuple(sorted((c, norm(v)) for c, v in match.items()))
+def _compared(text, op):
+    return norm_code(text) if op == "equals" else norm(text)
+
+
+def _key(step, match):
+    """Two rules with the same key would compete for the same file lines."""
+    ops = {c["col"]: c["op"] for c in step["columns"]}
+    return tuple(sorted((c, _compared(v, ops.get(c))) for c, v in match.items()))
 
 
 def _clean(con, step, match, tags):
@@ -105,10 +126,11 @@ def _clean(con, step, match, tags):
 
 
 def save_rule(con, step_id, match, tags, rule_id=None):
-    match, tags = _clean(con, get_step(con, step_id), match, tags)
+    step = get_step(con, step_id)
+    match, tags = _clean(con, step, match, tags)
     existing = list_rules(con, step_id)
     for r in existing:
-        if r["id"] != rule_id and _key(r["match"]) == _key(match):
+        if r["id"] != rule_id and _key(step, r["match"]) == _key(step, match):
             raise UserError(f"Line {r['line_no']} already matches exactly this. Edit that line instead.")
     values = (json.dumps(match), json.dumps(tags), db.now())
     if rule_id is None:
@@ -126,70 +148,137 @@ def delete_rules(con, ids):
     con.executemany("UPDATE rules SET active = 0, updated_at = ? WHERE id = ?", [(db.now(), i) for i in ids])
 
 
-def write_workbook(con, path, step_id, with_rules):
+def _file_steps(con, step_id):
+    """The steps that share this step's rule file: the Starts file holds both BS and Flown rules."""
     step = get_step(con, step_id)
-    cols, tags = step["columns"], db.tag_columns(con, step["dataset"])
-    headers = [heading(c) for c in cols] + [t["name"] for t in tags]
-    rows = []
-    if with_rules:
-        rows = [
-            [r["match"].get(c["col"]) for c in cols] + [r["tags"].get(t["key"]) for t in tags]
-            for r in list_rules(con, step_id)]
+    if step["role"] != "starts":
+        return [step]
+    return [get_step(con, r["id"]) for r in con.execute(
+        "SELECT id FROM steps WHERE role = 'starts' AND state <> 'deleted' ORDER BY dataset")]
+
+
+def write_workbook(con, path, step_id, with_rules):
+    """The rules in the layout of their own file, so it can be filled in or changed and loaded again."""
+    steps = _file_steps(con, step_id)
+    shared = steps[0]["role"] == "starts"
+    main = steps[0]  # for the shared file this is BS, which has every tag column the file can hold
+    rows, used = [], set()
+    for step in steps if with_rules else []:
+        for r in list_rules(con, step["id"]):
+            tags = r["tags"]
+            if step["dataset"] == "flown" and shared:
+                tags = {STARTS_FLOWN_TAG[0]: tags.get(STARTS_FLOWN_TAG[1])}
+            rows.append({"applicable": DATASETS[step["dataset"]]} | r["match"] | tags)
+            used |= {k for k, v in rows[-1].items() if v}
+    cols = {c["col"]: c for step in steps for c in step["columns"]}
+    tags = db.tag_columns(con, main["dataset"])
+    if shared:  # Applicable, Text, Primary Tag, Secondary Tag, and anything else that rules made in the app use
+        tags = [t for t in tags if t["key"] in ("t_primary_tag", "t_secondary_tag") or t["key"] in used]
+    keys = (["applicable"] if shared else []) + list(cols) + [t["key"] for t in tags]
+    headers = (["Applicable"] if shared else []) + [file_heading(c) for c in cols.values()] + [t["name"] for t in tags]
     book = Writer(path)
-    book.table("Rules", headers, ["text"] * len(headers), rows, added_from=len(cols))
+    book.table("Starts" if shared else main["name"][:31], headers, ["text"] * len(headers),
+               [[r.get(k) for k in keys] for r in rows], added_from=len(headers) - len(tags))
+    compared = {"equals": "be this code; leading zeros do not matter", "starts_with": "begin with this text", "contains": "have this text in it"}
     book.notes("How to fill in", [
-        f"{step['name']}: rules for the {DATASETS[step['dataset']]} file",
+        "Starts rules for BS and Flown" if shared else f"{main['name']} rules for {DATASETS[main['dataset']]}",
         "One rule per row. Keep the header row as it is.",
-        "Grey columns are compared with the uploaded file. Yellow columns are the tags the line gets.",
-        "Leave a grey column blank to mean “anything”. Fill in at least one grey and one yellow column per row.",
-        *[f"“{heading(c)}”: the file's {c['name']} must "
-          + ("begin with this text." if c["op"] == "starts_with" else "be exactly this.") for c in cols],
-        "Upper and lower case are treated the same.",
+        "Grey columns say which lines a rule is for. Yellow columns are the tags those lines get.",
+        *(["Applicable: BS or Flown. For Flown only the Primary Tag is used; it goes into the TAG column."] if shared else []),
+        *[f"{file_heading(c)}: the line's {c['name']} must {compared[c['op']]}. Blank means any." for c in cols.values()],
+        "Capitals and extra spaces do not matter.",
     ])
     book.close()
 
 
-def import_workbook(con, path, step_id, replace):
-    """Load a filled-in template. Nothing is changed if any row has a problem."""
-    step = get_step(con, step_id)
-    cols, tags = step["columns"], db.tag_columns(con, step["dataset"])
-    names = {}
-    for c in cols:
-        names[norm_header(c["name"])] = names[norm_header(heading(c))] = c["col"]
-    names |= {norm_header(t["name"]): t["key"] for t in tags}
-    table = read_table(path, names, min_matches=2)
-    missing = [heading(c) for c in cols if c["col"] not in table.index]
-    missing += [t["name"] for t in tags if t["key"] not in table.index]
-    if missing:
-        raise UserError("The sheet is missing these columns: " + ", ".join(missing) + ". Save the template again and copy your lines in.")
+def _applicable(value):
+    words = set(re.findall(r"[a-z]+", norm(value)))
+    if "both" in words:
+        return list(DATASETS)
+    found = [d for d in DATASETS if d in words]
+    if not found or words - set(DATASETS) - {"and"}:
+        raise UserError(f"Applicable has to be BS or Flown, not “{to_text(value) or 'blank'}”.")
+    return found
 
-    seen, problems, incoming = {}, [], []
+
+def import_workbook(con, path, step_id, replace):
+    """Load a rule file. Nothing is changed if any row has a problem."""
+    steps = {s["dataset"]: s for s in _file_steps(con, step_id)}
+    shared = len(steps) > 1
+    main = steps["bs"] if shared else next(iter(steps.values()))
+    names = {norm_header(t["name"]): t["key"] for t in db.tag_columns(con, main["dataset"])}
+    for step in steps.values():
+        for c in step["columns"]:
+            names |= {norm_header(h): c["col"] for h in (c["name"], heading(c), file_heading(c))}
+    if shared:
+        names["applicable"] = "applicable"
+    if main["role"] == "mapping":
+        names["conc"] = "conc"  # Nominal and Sub joined together: nothing the two columns do not say already
+    table = read_table(path, names, min_matches=2)
+
+    # Columns added to the Mapping or Starts step in the app are welcome in its file, but not needed.
+    own = {"mapping": ("c_nominal", "c_sub_nominal"), "starts": ("c_description",)}.get(main["role"])
+    needed = {c["col"]: file_heading(c) for c in main["columns"] if own is None or c["col"] in own}
+    if shared:
+        needed = {"applicable": "Applicable"} | needed
+    missing = [h for key, h in needed.items() if key not in table.index]
+    tag_names = {t["key"]: t["name"] for t in db.tag_columns(con, main["dataset"])}
+    if missing or not set(tag_names) & set(table.index):
+        raise UserError("The sheet is missing these columns: " + ", ".join(missing or ["at least one tag column, such as " + next(iter(tag_names.values()))]) + ".")
+    expected = ("t_primary_tag", "t_secondary_tag") if shared else tag_names
+
+    rows, problems, blank, repeated = {d: {} for d in steps}, [], [], 0
     for row_no, cells in table.rows:
         value = {key: cells[pos] for key, pos in table.index.items()}
+        tags = {t: to_text(value.get(t)) for t in tag_names if to_text(value.get(t))}
+        match = {c["col"]: to_text(value.get(c["col"])) for s in steps.values() for c in s["columns"] if to_text(value.get(c["col"]))}
+        if not tags and not match:
+            continue  # left-over formulas under the last row
+        if not tags:
+            blank.append(row_no)
+            continue
         try:
-            match, out = _clean(con, step, {c["col"]: value[c["col"]] for c in cols}, {t["key"]: value[t["key"]] for t in tags})
+            for dataset in _applicable(value["applicable"]) if shared else steps:
+                step, given = steps[dataset], tags
+                if shared and dataset == "flown":
+                    given = {STARTS_FLOWN_TAG[1]: tags[STARTS_FLOWN_TAG[0]]} if STARTS_FLOWN_TAG[0] in tags else {}
+                    if not given:
+                        blank.append(row_no)
+                        continue
+                first = {"mapping": "c_nominal", "starts": "c_description"}.get(step["role"])
+                if first and first not in match:
+                    raise UserError(f"{next(file_heading(c) for c in step['columns'] if c['col'] == first)} is empty.")
+                found, out = _clean(con, step, match, given)
+                key = _key(step, found)
+                if key not in rows[dataset]:
+                    rows[dataset][key] = (row_no, found, out)
+                elif rows[dataset][key][2] == out:
+                    repeated += 1
+                else:
+                    raise UserError(f"is for the same lines as row {rows[dataset][key][0]}, but gives other tags.")
         except UserError as e:
             problems.append(f"Row {row_no}: {e.message}")
-            continue
-        key = _key(match)
-        if key in seen:
-            problems.append(f"Row {row_no}: matches the same as row {seen[key]}. Keep only one of them.")
-        seen[key] = row_no
-        incoming.append((key, match, out))
     if problems:
         raise UserError(f"Nothing was loaded. Fix {db.plural(len(problems), 'row')} in the Excel file first.", problems[:50])
-    if not incoming:
-        raise UserError("The sheet has no lines under the header.")
+    if not any(rows.values()):
+        raise UserError("The sheet has no rows with tags under the header.")
+    return {
+        "loaded": [{"dataset": d, "step": steps[d]["name"]} | _store(con, steps[d], rows[d], replace) for d in steps],
+        "blank": blank, "repeated": repeated, "ignored": table.extra,
+        "missing": [tag_names[t] for t in expected if t not in table.index]}
 
-    existing = {_key(r["match"]): r for r in list_rules(con, step_id)}
+
+def _store(con, step, incoming, replace):
+    """Add or update a step's rules. With replace, rules that are not in the file go."""
+    existing = {_key(step, r["match"]): r for r in list_rules(con, step["id"])}
     next_no = 1 if replace else max((r["line_no"] for r in existing.values()), default=0) + 1
     result = {"added": 0, "updated": 0, "unchanged": 0, "removed": 0}
-    for key, match, out in incoming:
+    for key, (_, match, out) in incoming.items():
         old = existing.pop(key, None)
         if old is None:
             con.execute(
                 "INSERT INTO rules(step_id, line_no, match, tags, updated_at) VALUES(?,?,?,?,?)",
-                (step_id, next_no, json.dumps(match), json.dumps(out), db.now()))
+                (step["id"], next_no, json.dumps(match), json.dumps(out), db.now()))
             result["added"] += 1
         else:
             result["unchanged" if old["tags"] == out else "updated"] += 1
@@ -205,30 +294,38 @@ def import_workbook(con, path, step_id, replace):
     return result
 
 
+def mapped_nominals(con):
+    """The nominals in the Mapping file, which are all BS."""
+    return {norm_code(r["match"]["c_nominal"]) for s in list_steps(con, "bs") if s["role"] == "mapping"
+            for r in list_rules(con, s["id"]) if "c_nominal" in r["match"]}
+
+
 class Step:
     """One auto tagging step, indexed so that a file line is compared by lookup instead of rule by rule.
 
     When several rules of a step fit a line, the closest one wins: the one with the longest
-    "starts with" text, then the one with the most columns filled in, then the higher line.
+    "starts with" or "contains" text, then the one with the most columns filled in, then the higher line.
     """
 
     def __init__(self, con, step, dtypes):
         self.id, self.name, self.scope, self._dtypes = step["id"], step["name"], step["scope"], dtypes
-        ops = {c["col"]: c["op"] for c in step["columns"]}
         groups = {}
         for r in list_rules(con, step["id"]):
-            shape, key, length = [], [], 0
-            for col, op in ops.items():
-                want = norm(r["match"].get(col))
-                if want:
-                    cut = len(want) if op == "starts_with" else None
-                    shape.append((col, cut))
-                    key.append(want)
-                    length += cut or 0
+            shape, key, inside, length = [], [], [], 0
+            for c in step["columns"]:
+                want = _compared(r["match"].get(c["col"]), c["op"]) if c["col"] in r["match"] else ""
+                if not want:
+                    continue
+                shape.append((c["col"], c["op"], 0 if c["op"] == "equals" else len(want)))
+                length += shape[-1][2]
+                (inside if c["op"] == "contains" else key).append(want)
             if shape:
-                groups.setdefault(((-length, -len(shape)), tuple(shape)), {})[tuple(key)] = r
+                table = groups.setdefault(((-length, -len(shape)), tuple(shape)), {})
+                # Rules that look inside a text are found by the first three letters they look for.
+                start = inside[0][:3] if inside and len(inside[0]) >= 3 else ""
+                table.setdefault(tuple(key), {}).setdefault(start, []).append((r, inside))
         self.groups = [(rank, shape, table) for (rank, shape), table in sorted(groups.items(), key=lambda g: g[0])]
-        self.cols = sorted({col for _, shape, _ in self.groups for col, _ in shape} | {f["col"] for f in self.scope})
+        self.cols = sorted({col for _, shape, _ in self.groups for col, _, _ in shape} | {f["col"] for f in self.scope})
         self._memo = {}
 
     def best(self, get):
@@ -242,14 +339,25 @@ class Step:
         return self._memo[values]
 
     def _find(self, line):
-        values = {c: norm(v) for c, v in line.items()}
-        found, found_rank = None, None
+        texts, codes = {c: norm(v) for c, v in line.items()}, {c: norm_code(v) for c, v in line.items()}
+        found, found_rank, pieces = None, None, {}
         for rank, shape, table in self.groups:
             if found and rank != found_rank:
                 break
-            hit = table.get(tuple(values[col][:cut] for col, cut in shape))
-            if hit and (found is None or hit["line_no"] < found["line_no"]):
-                found, found_rank = hit, rank
+            key = tuple(codes[col] if op == "equals" else texts[col][:cut] for col, op, cut in shape if op != "contains")
+            by_start = table.get(key)
+            if not by_start:
+                continue
+            where = [texts[col] for col, op, _ in shape if op == "contains"]
+            starts = {""}
+            if where:
+                if where[0] not in pieces:
+                    pieces[where[0]] = {where[0][i:i + 3] for i in range(len(where[0]))}
+                starts |= pieces[where[0]]
+            for start in by_start.keys() & starts:
+                for rule, inside in by_start[start]:
+                    if all(t in w for t, w in zip(inside, where)) and (found is None or rule["line_no"] < found["line_no"]):
+                        found, found_rank = rule, rank
         return found
 
 

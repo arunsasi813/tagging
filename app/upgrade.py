@@ -1,4 +1,6 @@
-"""Moving a data folder from version 1 (lines in the database, Excel copies) to Parquet files.
+"""Bringing data folders made by earlier versions up to date.
+
+Version 1 kept the lines in the database and had Excel copies. They move to Parquet files.
 
 The new database is built next to the old one and takes its place in a single move at the very end,
 so an upgrade that is interrupted simply starts again. The old database stays as a backup.
@@ -7,8 +9,8 @@ import json
 import os
 import shutil
 
-from . import db, defaults, store
-from .db import source_key
+from . import db, defaults, settings, store
+from .db import UserError, source_key
 
 BACKUP = "tagging_before_parquet.db"
 
@@ -28,6 +30,7 @@ def upgrade_from_1():
         steps = _steps(old, new)
         for batch in old.execute("SELECT * FROM batches ORDER BY id").fetchall():
             _batch(old, new, batch, steps)
+        _use_rule_files(new)
         db.log(new, "Moved the saved months to Parquet files")
         new.execute("COMMIT")
     shutil.copyfile(folder / "tagging.db", folder / BACKUP)
@@ -76,3 +79,39 @@ def _put_away_excel_copies(folder):
             copy.replace(copy.parent / "old Excel copies" / copy.name)
         except OSError:
             print(f"  Could not move {copy}. It is no longer updated and can be deleted.", flush=True)
+
+
+def upgrade_from_2():
+    """Version 3 loads the Mapping and Starts files in the layout they really have."""
+    with db.transaction() as con:
+        con.execute("ALTER TABLE steps ADD COLUMN role TEXT")
+        _use_rule_files(con)
+        con.execute(f"PRAGMA user_version = {db.VERSION}")
+
+
+def _use_rule_files(con):
+    """Give the steps every folder started with their roles. Columns go only if no rule uses them."""
+    flown_mapping, flown_starts, bs_mapping, bs_starts = 1, 2, 3, 4  # always made in this order
+    for dataset, role, step_id in (("bs", "mapping", bs_mapping), ("flown", "starts", flown_starts), ("bs", "starts", bs_starts)):
+        name, _, wanted = next(s for s in defaults.STEPS[dataset] if s[1] == role)
+        old = con.execute("SELECT * FROM steps WHERE id = ? AND state <> 'deleted'", (step_id,)).fetchone()
+        if old is None:
+            con.execute(
+                "INSERT INTO steps(dataset, position, name, role, columns) SELECT ?, ifnull(max(position), -1) + 1, ?, ?, ? FROM steps WHERE dataset = ?",
+                (dataset, name, role, json.dumps(wanted), dataset))
+            continue
+        used = _columns_in_use(con, step_id)
+        kept = [c for c in json.loads(old["columns"]) if c["col"] in used and c["col"] not in {w["col"] for w in wanted}]
+        con.execute("UPDATE steps SET role = ?, columns = ? WHERE id = ?", (role, json.dumps(wanted + kept), step_id))
+    if not _columns_in_use(con, flown_mapping):
+        con.execute("UPDATE steps SET state = 'deleted' WHERE id = ?", (flown_mapping,))  # Mapping is for BS only
+    year = con.execute("SELECT * FROM columns WHERE key = 'c_financial_year'").fetchone()
+    if year and year["dtype"] == "text":
+        try:
+            settings.update_column(con, year["key"], year["name"], "integer", bool(year["required"]))
+        except UserError:
+            pass  # some saved year is not a whole number: leave the column as it is
+
+
+def _columns_in_use(con, step_id):
+    return {c for r in con.execute("SELECT match FROM rules WHERE step_id = ? AND active = 1", (step_id,)) for c in json.loads(r["match"])}

@@ -81,7 +81,13 @@ class App:
             "dataset": dataset, "period": period, "add_nominals": new, "skip_blank_nominal": True} | options)
 
     def step(self, dataset, name):
-        return next(s["id"] for s in self.ok("meta")["steps"][dataset] if s["name"] == name)
+        steps = {s["name"]: s["id"] for s in self.ok("meta")["steps"][dataset]}
+        if name not in steps and (dataset, name) == ("flown", "Mapping"):
+            # Only BS has a Mapping file. Tests that want the same for Flown get a step of their own, placed first.
+            columns = [{"col": c, "op": "equals"} for c in ("c_nominal", "c_sub_nominal", "c_analysis_key")]
+            steps[name] = self.ok("save_step", dataset=dataset, name=name, columns=columns)
+            self.ok("order_steps", dataset=dataset, ids=[steps[name], *(i for n, i in steps.items() if n != name)])
+        return steps[name]
 
     def rule(self, dataset, step, match, tags):
         return self.ok("save_rule", step_id=self.step(dataset, step), match=match, tags=tags)

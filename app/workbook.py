@@ -73,9 +73,10 @@ def read_table(path, names, min_matches):
 class Writer:
     """A workbook written row by row. Text always goes in as text, so a value like "=A1" stays inert."""
 
-    def __init__(self, path, decimals=2):
+    def __init__(self, path, decimals=None):
+        """Amounts get this many decimals. Without a number they show two, or more when they have more."""
         self.book = xlsxwriter.Workbook(str(path), {"constant_memory": True})
-        number = "#,##0" + ("." + "0" * decimals if decimals else "")
+        number = "#,##0.00####" if decimals is None else "#,##0" + ("." + "0" * decimals if decimals else "")
         f = self.book.add_format
         self.header = f({"bold": True, "bg_color": "#E3E9EF", "border": 1, "border_color": "#B8C2CC", "text_wrap": True, "valign": "top"})
         self.added_header = f({"bold": True, "bg_color": "#FFE9A8", "border": 1, "border_color": "#B8C2CC", "text_wrap": True, "valign": "top"})

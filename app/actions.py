@@ -461,7 +461,8 @@ def save_rules_workbook(step_id: int, template: bool):
     def write(path):
         with db.connect() as con:
             rules.write_workbook(con, path, step_id, not template)
-    return SaveAs(_safe(f"{defaults.DATASETS[step['dataset']]} {step['name']} {'template' if template else 'rules'}.xlsx"), write)
+    name = {"mapping": "Mapping", "starts": "Starts"}.get(step["role"]) or f"{defaults.DATASETS[step['dataset']]} {step['name']}"
+    return SaveAs(_safe(f"{name} {'template' if template else 'rules'}.xlsx"), write)
 
 
 @action
@@ -469,10 +470,10 @@ def upload_rules(step_id: int, token: str, replace: bool):
     path, name = uploads.staged_file(token)
     try:
         with db.transaction() as con:
-            step = rules.get_step(con, step_id)
             result = rules.import_workbook(con, path, step_id, replace)
-            db.log(con, f"Loaded {defaults.DATASETS[step['dataset']]} {step['name']} rules from {name}: "
-                        f"{result['added']} added, {result['updated']} updated, {result['removed']} removed")
+            for r in result["loaded"]:
+                db.log(con, f"Loaded {defaults.DATASETS[r['dataset']]} {r['step']} rules from {name}: "
+                            f"{r['added']} added, {r['updated']} updated, {r['removed']} removed")
         return result
     finally:
         path.unlink(missing_ok=True)

@@ -1,7 +1,9 @@
-import { api, busy, confirm, count, describeFilter, dialog, errorNote, fieldsOf, fileChoice, fill, filterEditor, h, head, icon, iconButton, loadMeta, meta, saveButton, select, sendFile, state, table, tagInputs, tagsOf, toast } from "../ui.js";
+import { api, busy, confirm, count, describeFilter, dialog, errorNote, fieldsOf, fileChoice, fileName, fill, filterEditor, h, head, icon, iconButton, loadMeta, meta, saveButton, select, sendFile, state, table, tagInputs, tagsOf, toast } from "../ui.js";
 
 const SHOWN = 500;
-const heading = (c) => (c.op === "starts_with" ? `${c.name} starts with` : c.name);
+const heading = (c) => c.name + ({ starts_with: " starts with", contains: " contains" }[c.op] || "");
+/** The Mapping and Starts steps are filled from a file of that name. */
+const FILES = { mapping: "Mapping", starts: "Starts" };
 
 export async function render(root) {
   const redraw = async () => { await loadMeta(); await render(root); };
@@ -45,20 +47,23 @@ async function showStep(view, file, step, redraw) {
       { name: "", actions: true, cell: (r) => h("div", { class: "row-actions" }, iconButton("edit", `Edit line ${r.line_no}`, () => edit(r), "quiet little square"),
         iconButton("trash", `Delete line ${r.line_no}`, () => confirm(`Delete line ${r.line_no}?`, "Months already tagged keep their tags until you rerun them.", "Delete line",
           async () => { await api("delete_rules", { ids: [r.id] }); redraw(); }, true), "quiet little square danger")) },
-    ], found.slice(0, SHOWN), { empty: rules.length ? "No rules match your search." : "No rules in this step yet. Add them one by one, or save the template, fill it in and upload it." }),
+    ], found.slice(0, SHOWN), { empty: rules.length ? "No rules match your search." : step.role ? `No rules yet. Load your ${FILES[step.role]} file, or add them one by one.` : "No rules in this step yet. Add them one by one, or save the template, fill it in and load it." }),
     found.length > SHOWN && h("p", { class: "muted" }, `Showing the first ${SHOWN} of ${count(found.length)}. Search to find the others.`));
   }
   draw();
   fill(view,
     h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", {}, step.name), !step.on && h("span", { class: "chip plain" }, "Switched off")),
       h("button", { onclick: () => stepDialog(file, step, redraw) }, icon("settings", 16), "Step settings")),
+    step.role && h("p", { class: "muted" }, step.role === "starts"
+      ? "Filled from the Starts file (Applicable, Text, Primary Tag, Secondary Tag). That one file holds the rules for both BS and Flown; for Flown, the Primary Tag goes into TAG."
+      : "Filled from the Mapping file (Nominal, Sub, Account, Primary Tag, Secondary Tag, Forward Sales, MD report). It is for BS only."),
     step.scope.length > 0 && h("div", { class: "chips" }, h("span", { class: "muted" }, "Only for lines where"), step.scope.map((f) => h("span", { class: "chip plain" }, describeFilter(file, f)))),
     h("div", { class: "row" }, h("div", { class: "searchbox grow" }, icon("search", 16), search), h("button", { class: "primary", onclick: () => edit(null) }, icon("plus", 16), "Add rule"),
-      h("button", { onclick: () => uploadDialog(step, redraw) }, icon("sheet", 16), "Upload Excel"),
+      h("button", { onclick: () => ruleFileDialog(step, redraw) }, icon("sheet", 16), step.role ? `Load ${FILES[step.role]} file` : "Load Excel"),
       saveButton("Save template", "save_rules_workbook", { step_id: step.id, template: true }),
       rules.length > 0 && saveButton("Save rules to Excel", "save_rules_workbook", { step_id: step.id, template: false })),
     list,
-    h("p", { class: "muted small" }, "When several rules of a step fit a line, the one with the longest “starts with” text wins, then the one with the most columns filled in. New rules are used on the next upload. For a month already uploaded, use Test run."));
+    h("p", { class: "muted small" }, "When several rules of a step fit a line, the one with the longest text wins, then the one with the most columns filled in. Codes match with or without leading zeros, so a Sub that Excel turned from 00000 into 0 still works. New rules are used on the next upload. For a month already uploaded, use Test run."));
 }
 
 /** Add or change a step: its name, the columns its rules compare, and which lines it looks at. */
@@ -69,7 +74,7 @@ function stepDialog(file, step, ondone) {
   const rows = h("div", { class: "stack tight" }), limits = h("div", {}), message = h("div", {});
   const drawColumns = () => fill(rows, columns.map((c, i) => h("div", { class: "row nowrap" },
     select(meta.columns.map((m) => [m.key, m.name]), c.col, { "aria-label": "Column", onchange: (e) => { c.col = e.target.value; } }),
-    select([["equals", "is exactly"], ["starts_with", "starts with"]], c.op, { "aria-label": "Comparison", onchange: (e) => { c.op = e.target.value; } }),
+    select([["equals", "is"], ["starts_with", "starts with"], ["contains", "contains"]], c.op, { "aria-label": "Comparison", onchange: (e) => { c.op = e.target.value; } }),
     iconButton("close", "Remove this column", () => { columns = columns.filter((_, j) => j !== i); drawColumns(); }))),
   h("div", {}, h("button", { type: "button", class: "quiet little", onclick: () => { columns.push({ col: meta.columns.find((m) => !columns.some((c) => c.col === m.key)).key, op: "equals" }); drawColumns(); } }, icon("plus", 15), "Add a column")));
   const drawScope = () => fill(limits, filterEditor(file, scope, (f) => { scope = f; drawScope(); }, fieldsOf(file).filter((f) => f.tag || f.key.startsWith("c_"))));
@@ -80,7 +85,7 @@ function stepDialog(file, step, ondone) {
     h("div", { class: "stack tight" }, h("h3", {}, "Only for lines where (optional)"), h("p", { class: "small muted" }, "Leave empty to look at every line. You can also use a tag that an earlier step gives."), limits),
     h("label", { class: "check" }, on, "Use this step"), message),
   (close) => [
-    step && h("button", { class: "danger", style: "margin-right:auto;order:-1", onclick: () => { close(); confirm(`Delete the step ${step.name}?`, `Its ${count(step.rules)} rules go with it. Months already tagged keep their tags until you rerun them.`, "Delete step", async () => { await api("delete_step", { step_id: step.id }); ondone(); }, true); } }, "Delete step"),
+    step && !step.role && h("button", { class: "danger", style: "margin-right:auto;order:-1", onclick: () => { close(); confirm(`Delete the step ${step.name}?`, `Its ${count(step.rules)} rules go with it. Months already tagged keep their tags until you rerun them.`, "Delete step", async () => { await api("delete_step", { step_id: step.id }); ondone(); }, true); } }, "Delete step"),
     h("button", { class: "primary", onclick: (e) => busy(e.currentTarget, "Saving…", async () => {
       try {
         const id = await api("save_step", { dataset: file, name: name.value, columns, scope, on: on.checked, step_id: step?.id ?? null });
@@ -118,20 +123,37 @@ export function ruleDialog({ file, step, rule, line, match, tags, suggestions, o
     !rule && step && h("button", { onclick: save(close, true) }, "Save and add another"), h("button", { class: "primary", onclick: save(close) }, "Save rule")]);
 }
 
-function uploadDialog(step, redraw) {
+/** Load a rule file into its step (the Starts file fills the BS and the Flown step at once). */
+export function ruleFileDialog(step, ondone) {
+  const name = FILES[step.role] || step.name;
   const file = h("input", { type: "file", accept: ".xlsx,.xlsm" }), message = h("div", {});
-  const add = h("input", { type: "radio", name: "mode", checked: true }), replace = h("input", { type: "radio", name: "mode" });
-  dialog(`Upload rules for ${step.name}`, h("div", { class: "stack" },
-    h("label", { class: "field" }, "Filled-in template", file),
-    h("label", { class: "check" }, add, h("span", {}, "Add to the rules here. Rules that match the same thing are updated.")),
-    h("label", { class: "check" }, replace, h("span", {}, "Replace all the rules here with the ones in the file.")), message),
+  const replace = h("input", { type: "radio", name: "mode", checked: step.rules === 0 }), add = h("input", { type: "radio", name: "mode", checked: step.rules > 0 });
+  dialog(`Load the ${name} file`, h("div", { class: "stack" },
+    h("label", { class: "field" }, "Excel file", file),
+    h("label", { class: "check" }, add, h("span", {}, "Add to the rules here. Rules for the same lines are updated.")),
+    h("label", { class: "check" }, replace, h("span", {}, "Replace all the rules here with the ones in the file. Rules made in the app go too.")), message),
   (close) => h("button", { class: "primary", onclick: (e) => {
     if (!file.files[0]) return file.focus();
     return busy(e.currentTarget, "Loading…", async () => {
       try {
         const r = await api("upload_rules", { step_id: step.id, replace: replace.checked, token: await sendFile(file.files[0]) });
-        close(); toast(`${count(r.added)} added, ${count(r.updated)} updated, ${count(r.unchanged)} unchanged, ${count(r.removed)} removed.`); redraw();
+        close(); report(name, r); ondone();
       } catch (error) { fill(message, errorNote(error)); }
     });
-  } }, "Upload rules"));
+  } }, "Load file"));
+}
+
+function report(name, r) {
+  const numbers = (x) => [["added", x.added], ["updated", x.updated], ["unchanged", x.unchanged], ["removed", x.removed]].filter(([, n]) => n).map(([word, n]) => `${count(n)} ${word}`).join(", ") || "no rules";
+  const rows = (list) => `${list.slice(0, 15).join(", ")}${list.length > 15 ? "…" : ""}`;
+  const remarks = [
+    r.blank.length > 0 && `${count(r.blank.length)} ${r.blank.length === 1 ? "row has" : "rows have"} no tag to give, so ${r.blank.length === 1 ? "it was" : "they were"} left out: row ${rows(r.blank)}.`,
+    r.repeated > 0 && `${count(r.repeated)} ${r.repeated === 1 ? "row repeats" : "rows repeat"} an earlier row and ${r.repeated === 1 ? "was" : "were"} left out.`,
+    r.missing.length > 0 && `Not in the file, so these tags stay blank: ${r.missing.join(", ")}.`,
+    r.ignored.length > 0 && `Columns the app does not use: ${r.ignored.join(", ")}.`,
+  ].filter(Boolean);
+  if (!remarks.length) return toast(`${name} loaded. ${r.loaded.map((x) => `${meta.datasets[x.dataset]}: ${numbers(x)}`).join(". ")}.`);
+  dialog(`${name} loaded`, h("div", { class: "stack" },
+    h("dl", { class: "facts" }, r.loaded.map((x) => [h("dt", {}, fileName(x.dataset)), h("dd", {}, numbers(x))])),
+    h("ul", {}, remarks.map((t) => h("li", {}, t)))), () => null, "Close");
 }

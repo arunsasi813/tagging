@@ -27,7 +27,7 @@ UPLOAD_COLUMNS = [
     ("Currency Conv Date", "date", False),
     ("Gl Date", "date", True),
     ("Financial Period", "text", False),
-    ("Financial Year", "text", False),
+    ("Financial Year", "integer", False),
     ("Transaction Date", "date", False),
     ("Category", "text", False),
     ("Batch Source", "text", False),
@@ -56,11 +56,18 @@ TAG_COLUMNS = [
     ("t_md_report", "bs", "MD report"),
 ]
 
-# The auto tagging steps each file starts with, in order: name, then the columns its rules compare and how.
-STEPS = [
-    ("Mapping", [("c_nominal", "equals"), ("c_sub_nominal", "equals"), ("c_analysis_key", "equals")]),
-    ("Starts with", [("c_nominal", "equals"), ("c_description", "starts_with")]),
-]
+# The auto tagging steps each file starts with, in order: name, role, and the columns its rules compare.
+# A step with a role is filled from one of the two rule files, so its "label" is the heading in that file:
+#   Mapping file (BS only):       Nominal, Sub, Conc, Account, Primary Tag, Secondary Tag, Forward Sales, MD report
+#   Starts file (BS and Flown):   Applicable, Text, Primary Tag, Secondary Tag
+MAPPING_COLUMNS = [{"col": "c_nominal", "op": "equals"}, {"col": "c_sub_nominal", "op": "equals", "label": "Sub"}]
+STARTS_COLUMNS = [{"col": "c_description", "op": "starts_with", "label": "Text"}]
+STEPS = {
+    "flown": [("Starts with", "starts", STARTS_COLUMNS)],
+    "bs": [("Mapping", "mapping", MAPPING_COLUMNS), ("Starts with", "starts", STARTS_COLUMNS)],
+}
+# In the Starts file a Flown line has only a Primary Tag, and that is what goes into Flown's TAG column.
+STARTS_FLOWN_TAG = ("t_primary_tag", "t_tag")
 
 # Grouping and suggestions on the Tag lines page. All of these can be changed in Settings.
 OPTIONS = {

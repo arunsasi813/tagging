@@ -4,7 +4,7 @@ import sqlite3
 
 from app import db, defaults
 
-from .conftest import App
+from .conftest import App, gl, sheet
 
 V1 = """
 CREATE TABLE columns(key TEXT PRIMARY KEY, name TEXT, dtype TEXT, required INTEGER, position INTEGER);
@@ -85,3 +85,52 @@ def test_an_interrupted_upgrade_starts_again(tmp_path, monkeypatch):
     (folder / "tagging.db.new").write_bytes(b"half finished")
     db.init()
     assert App(tmp_path).lines()["total"] == 3
+
+
+def version_2(tmp_path, monkeypatch):
+    """A folder as the second version left it: two guessed steps per file, and the year kept as text."""
+    monkeypatch.setenv("TAGGING_DATA_DIR", str(tmp_path / "data"))
+    db.init()
+    guessed = [("Mapping", ["c_nominal", "c_sub_nominal", "c_analysis_key"]), ("Starts with", ["c_nominal", "c_description"])]
+    with db.transaction() as con:
+        con.execute("DELETE FROM steps")
+        con.execute("ALTER TABLE steps DROP COLUMN role")
+        con.execute("UPDATE columns SET dtype = 'text' WHERE key = 'c_financial_year'")
+        for dataset in ("flown", "bs"):
+            for position, (name, cols) in enumerate(guessed):
+                columns = [{"col": c, "op": "starts_with" if c == "c_description" else "equals"} for c in cols]
+                con.execute("INSERT INTO steps(dataset, position, name, columns) VALUES(?,?,?,?)", (dataset, position, name, json.dumps(columns)))
+        con.execute("PRAGMA user_version = 2")
+
+
+def steps(app):
+    return {d: [(s["name"], s["role"], [c["col"] for c in s["columns"]]) for s in found] for d, found in app.ok("meta")["steps"].items()}
+
+
+def rule(con, step_id, match, tags):
+    con.execute("INSERT INTO rules(step_id, line_no, match, tags, updated_at) VALUES(?,1,?,?,'x')", (step_id, json.dumps(match), json.dumps(tags)))
+
+
+def test_unused_guesses_make_way_for_the_real_rule_files(tmp_path, monkeypatch):
+    version_2(tmp_path, monkeypatch)
+    db.init()
+    assert steps(App(tmp_path)) == {
+        "flown": [("Starts with", "starts", ["c_description"])],
+        "bs": [("Mapping", "mapping", ["c_nominal", "c_sub_nominal"]), ("Starts with", "starts", ["c_description"])]}
+
+
+def test_rules_already_made_keep_working(tmp_path, monkeypatch):
+    version_2(tmp_path, monkeypatch)
+    with db.transaction() as con:
+        rule(con, 1, {"c_nominal": "4001"}, {"t_tag": "Pax"})
+        rule(con, 3, {"c_nominal": "2101", "c_analysis_key": "FWD"}, {"t_account": "A"})
+    db.init()
+    app = App(tmp_path)
+    assert steps(app) == {
+        "flown": [("Mapping", None, ["c_nominal", "c_sub_nominal", "c_analysis_key"]), ("Starts with", "starts", ["c_description"])],
+        "bs": [("Mapping", "mapping", ["c_nominal", "c_sub_nominal", "c_analysis_key"]), ("Starts with", "starts", ["c_description"])]}
+    app.load("flown", gl([{"Nominal": "4001", "Financial Year": 2026}]))
+    assert app.tags("flown", "t_tag", "c_financial_year") == [("Pax", 2026)]
+    content = sheet([["Nominal", "Sub", "Account"], ["2101", "000", "B"]])  # the real file has no Analysis Key
+    result = app.ok("upload_rules", step_id=3, token=app.send(content), replace=False)
+    assert result["loaded"][0]["added"] == 1

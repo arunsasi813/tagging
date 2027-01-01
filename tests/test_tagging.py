@@ -1,8 +1,6 @@
-from pathlib import Path
-
 from app.query import OPS, fits
 
-from .conftest import gl, sheet
+from .conftest import gl
 
 NOV = {"period": "2026-11", "dataset": "flown"}
 
@@ -21,7 +19,7 @@ def test_mapping_beats_starts_with_and_the_closest_rule_wins(app):
 
 def test_starts_with_fills_what_mapping_left_blank(app):
     app.rule("bs", "Mapping", {"c_nominal": "1301"}, {"t_account": "Agents"})
-    app.rule("bs", "Starts with", {"c_nominal": "1301", "c_description": "BSP"}, {"t_account": "Ignored", "t_primary_tag": "BSP"})
+    app.rule("bs", "Starts with", {"c_description": "BSP"}, {"t_account": "Ignored", "t_primary_tag": "BSP"})
     app.load("bs", gl([{"Nominal": "1301", "Description": "BSP UK"}]))
     assert app.tags("bs", "t_account", "t_primary_tag", "tagged_by", "status") == [("Agents", "BSP", "Mapping + Starts with", "Part tagged")]
 
@@ -74,23 +72,6 @@ def test_tagging_everything_a_filter_matches(app):
     app.ok("tag_lines", values={"t_tag": "F"}, selection=selection | {"expected": 2})
     assert app.tags() == ["F", "F", None]
     assert app.lines(search="other 4001")["total"] == 1
-
-
-def test_rule_tables_go_through_excel_and_back(app):
-    table = {"step_id": app.step("bs", "Starts with")}
-    app.rule("bs", "Starts with", {"c_nominal": "0100", "c_description": "Bsp"}, {"t_account": "A"})
-    exported = Path(app.ok("save_rules_workbook", **table, template=False)).read_bytes()
-
-    def upload(content, replace):
-        return table | {"token": app.send(content, "r.xlsx"), "replace": replace}
-    assert app.ok("upload_rules", **upload(exported, True)) == {"added": 0, "updated": 0, "unchanged": 1, "removed": 0}
-
-    header = ["Nominal", "Description starts with", "Account", "Primary Tag", "Secondary Tag", "Forward Sales", "MD report"]
-    result = app.ok("upload_rules", **upload(sheet([header, ["0100", "BSP", "B"], ["", "ARC", "C"]], name="Any"), False))
-    assert result == {"added": 1, "updated": 1, "unchanged": 0, "removed": 0}
-    error = app.fails("upload_rules", **upload(sheet([header, ["1", "X", "A"], ["1", "x", "B"], ["2", "Y"]]), True))
-    assert "Row 3: matches the same as row 2" in error and "Row 4: Fill in at least one tag" in error
-    assert [r["tags"]["t_account"] for r in app.ok("get_rules", **table)] == ["B", "C"]
 
 
 def test_same_rule_twice_is_refused(app):

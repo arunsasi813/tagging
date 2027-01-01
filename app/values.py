@@ -92,5 +92,11 @@ def norm(v) -> str:
     return " ".join(s.split()).casefold() if s else ""
 
 
+def norm_code(v) -> str:
+    """How codes compare: Excel often turns 00000 into 0, so leading zeros do not matter."""
+    s = norm(v)
+    return s.lstrip("0") or "0" if s.isascii() and s.isdigit() else s
+
+
 def norm_header(v) -> str:
     return re.sub(r"[^a-z0-9]", "", norm(v))

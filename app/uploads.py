@@ -7,10 +7,10 @@ from datetime import date
 
 import pyarrow as pa
 
-from . import db, settings, store, tagging
+from . import db, rules, settings, store, tagging
 from .db import UserError, source_key
 from .defaults import DATASETS, GL_DATE, NOMINAL, VALUE
-from .values import CONVERT, norm_header, to_date, to_text
+from .values import CONVERT, norm_code, norm_header, to_date, to_text
 from .workbook import Writer, read_table
 
 EXAMPLES = 5
@@ -76,13 +76,14 @@ def _sort_nominals(con, dataset, rows):
         entry = found.setdefault(nominal.casefold(), {"nominal": nominal, "lines": 0, "value": 0.0, "description": line.get("c_description")})
         entry["lines"] += 1
         entry["value"] += line.get(VALUE) or 0
+    mapped = rules.mapped_nominals(con)
     result = {"listed": 0, "new": [], "other_list": []}
     for key in sorted(found):
         where = lists.get(key)
         if where == dataset:
             result["listed"] += 1
         else:
-            result["new" if where is None else "other_list"].append(found[key])
+            result["new" if where is None else "other_list"].append(found[key] | {"mapped": norm_code(key) in mapped})
     return result, blank
 
 

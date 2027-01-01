@@ -107,15 +107,17 @@ export const isNumber = (dtype) => dtype === "number" || dtype === "integer" || 
 
 const format = (d) => new Intl.NumberFormat("en-GB", { minimumFractionDigits: d, maximumFractionDigits: d });
 const money = { 0: format(0), 2: format(2) };
+// A value as it is in the file: two decimals, or more when it has more (an exchange rate, for example).
+const exact = new Intl.NumberFormat("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 6 });
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export const count = (n) => money[0].format(n || 0);
 export const amount = (n, decimals = 2) => money[decimals].format(n || 0);
 export const lines = (n) => `${count(n)} ${n === 1 ? "line" : "lines"}`;
 export const month = (p) => `${MONTHS[+p.slice(5, 7) - 1]} ${p.slice(0, 4)}`;
 export const when = (iso) => `${+iso.slice(8, 10)} ${MONTHS[+iso.slice(5, 7) - 1]} ${iso.slice(0, 4)}` + (iso.length > 10 ? ` ${iso.slice(11, 16)}` : "");
-export function show(value, dtype, decimals = 2) {
+export function show(value, dtype, decimals) {
   if (value == null) return "";
-  if (typeof value === "number") return dtype === "number" ? amount(value, decimals) : dtype === "count" ? count(value) : String(value);
+  if (typeof value === "number") return dtype === "number" ? (decimals == null ? exact.format(value) : amount(value, decimals)) : dtype === "count" ? count(value) : String(value);
   return dtype === "date" && /^\d{4}-\d\d-\d\d/.test(value) ? when(value) : value;
 }
 
@@ -192,18 +194,18 @@ export function table(columns, rows, { total, decimals, cls = "", empty: nothing
 }
 
 /** A finished report: {headers, types, rows, total} from Python. Months are written out, gaps show a dash. */
-export function resultTable(r, { dataset, decimals = 2, summary = false }) {
+export function resultTable(r, { dataset, decimals, summary = false }) {
   const tags = new Set(tagsOf(dataset).map((t) => t.name)), isMonth = (v) => /^\d{4}-\d\d$/.test(v);
   const columns = r.headers.map((name, i) => ({ name: isMonth(name) ? month(name) : name, dtype: r.types[i], tag: tags.has(name),
     cell: (row) => (summary && isNumber(r.types[i]) && row[i] == null ? "–" : isMonth(row[i]) ? month(row[i]) : show(row[i], r.types[i], decimals)) }));
   return table(columns, r.rows, { total: r.total, decimals, empty: "No lines for these months and filters." });
 }
 
-export function dialog(title, body, actions) {
+export function dialog(title, body, actions, cancel = "Cancel") {
   const el = h("dialog", { class: "stack", "aria-label": title, onclose: () => el.remove() });
   if (document.getElementById("main").dataset.file) el.dataset.file = document.getElementById("main").dataset.file;
   const close = () => el.close();
-  add(el, [h("h2", {}, title), body, h("div", { class: "row end" }, h("button", { type: "button", onclick: close }, "Cancel"), actions(close))]);
+  add(el, [h("h2", {}, title), body, h("div", { class: "row end" }, h("button", { type: "button", onclick: close }, cancel), actions(close))]);
   document.body.append(el);
   el.showModal();
   return el;

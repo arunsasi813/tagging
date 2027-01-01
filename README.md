@@ -1,6 +1,6 @@
 # Month-end tagging
 
-Upload the monthly **Flown** and **BS** files, let your steps and rules tag the lines, tag the rest by hand with suggestions from earlier months, and save the tagged files and reports to Excel.
+Upload the monthly **Flown** and **BS** files, let the Mapping and Starts rules tag the lines, tag the rest by hand with suggestions from earlier months, and save the tagged files and reports to Excel.
 
 It is a Python program with its own window. The screens are HTML pages inside the app, and they talk to Python directly, so there is no browser, website or sign-in involved.
 
@@ -26,7 +26,7 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 | Page | What you do there |
 | --- | --- |
-| Upload files | Pick the month and both files. Each is checked first; new nominals are listed so you can add them to the list. |
+| Upload files | Load the Mapping and Starts files when they change. Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the list. |
 | Tag lines | Tag what the steps left. Work line by line or in groups, accept suggestions, and search earlier tagging in a separate window. |
 | Test run | After changing rules, see what they would change in a month. It is view only. **Rerun** applies them to the whole month. |
 | Overview, Reports | Save the tagged file (upload columns plus the tag columns) or any report to Excel. |
@@ -36,13 +36,24 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 **Finding the data.** The `ReportOutput` sheet is used if its first 10 rows hold the column names. Otherwise every sheet's first 10 rows are searched and the best match is used. Capitals, spaces and underscores in headers do not matter.
 
-**Nominals.** Each nominal is on the Flown list or the BS list, never both. A file holding the other list's nominals is refused. A new nominal can be added to the list, or let in for this upload only.
+**Nominals.** Each nominal is on the Flown list or the BS list, never both. Nominals in the Mapping file are pointed out, since they belong to BS. A file holding the other list's nominals is refused. A new nominal can be added to the list, or let in for this upload only.
 
-**Auto tagging steps.** Each file has its own list of steps, on the **Auto tagging** page. They run from top to bottom, and each one only fills in tags that the steps above it left blank. It starts with two, Mapping and Starts with. You can add, reorder, rename, switch off and delete steps.
+**The two rule files.** Load them on **Upload files**. Column names are found in the first 10 rows of any sheet, and capitals do not matter.
 
-- A step has its own rules, and you choose which columns they compare: *is exactly* or *starts with*. Capitals and extra spaces do not matter. A blank box means "anything".
-- A step can be limited to certain lines, for example only where Nominal is 4010, or only where an earlier step gave a certain tag.
-- If several rules of a step fit a line, the longest "starts with" text wins, then the rule with the most columns filled in, then the higher one.
+| File | Columns | Used for |
+| --- | --- | --- |
+| Mapping | Nominal, Sub, Conc, Account, Primary Tag, Secondary Tag, Forward Sales, MD report | BS only. Matches a line's Nominal and Sub Nominal. Conc is not used, so it may be left out. A blank Sub means any Sub. |
+| Starts | Applicable, Text, Primary Tag, Secondary Tag | Applicable says BS or Flown. Matches lines whose description starts with Text. For Flown only the Primary Tag is used, and it goes into the TAG column. |
+
+- Mapping runs first. Starts then fills in only the tags that are still blank. What is left is tagged by hand.
+- If several rules fit a line, the one with the longest text wins, then the one with the most columns filled in, then the higher one.
+- Codes match with or without leading zeros, because Excel often turns `00000` into `0`. The data itself keeps its zeros.
+- Rows without any tag are left out and listed. If two rows are for the same lines but give different tags, nothing is loaded until one is fixed.
+
+**Auto tagging steps.** Mapping and Starts are the first two steps on the **Auto tagging** page. You can add steps of your own, change the order, or switch a step off.
+
+- Each step has its own rules, and you choose which columns they compare: *is*, *starts with* or *contains*. To have the Starts file look for its text anywhere in the description, change *starts with* to *contains* in that step's settings, for BS and for Flown.
+- A step can be limited to certain lines, for example only where Nominal is 40100, or only where an earlier step gave a certain tag.
 
 **Groups.** Lines share a group when their descriptions are at least a certain percentage alike. The standard percentage is in **Settings > Grouping and suggestions**, and you can change it for one run on the Tag lines page. With *Ignore numbers* on, "REFUND 1234" and "REFUND 5678" count as the same.
 
@@ -68,7 +79,7 @@ data/
 
 The Parquet files can be opened with Power BI, Python or any other tool that reads them. Do not change them while the app is open.
 
-Data from the first version of the app is moved to Parquet by itself the first time you open it. The old database stays in the folder as `tagging_before_parquet.db`, and the old Excel copies are put in `old Excel copies` next to each month.
+Data from earlier versions is brought up to date by itself the first time you open it. Data from the first version is moved to Parquet. The old database stays in the folder as `tagging_before_parquet.db`, and the old Excel copies are put in `old Excel copies` next to each month.
 
 To keep the folder somewhere else, set `TAGGING_DATA_DIR` before starting. On Windows, add a line like this near the top of `start.bat`:
 
@@ -93,7 +104,7 @@ A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api
 | `app/similar.py`, `app/search.py` | Grouping, suggestions and the search window's search |
 | `app/uploads.py`, `app/workbook.py`, `app/values.py` | Checking and importing files, reading and writing Excel, data types |
 | `app/reports.py`, `app/generated.py` | Reports, and the history of what was generated |
-| `app/upgrade.py` | Moving a first-version data folder to Parquet |
+| `app/upgrade.py` | Bringing data folders from earlier versions up to date |
 
 ```bash
 .venv/bin/pip install -r requirements-dev.txt

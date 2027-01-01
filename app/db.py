@@ -15,7 +15,7 @@ from pathlib import Path
 from . import defaults
 
 ROOT = Path(__file__).resolve().parent.parent
-VERSION = 2
+VERSION = 3
 _write_lock = threading.RLock()
 
 
@@ -40,10 +40,11 @@ CREATE TABLE nominals(
     nominal TEXT PRIMARY KEY COLLATE NOCASE,
     dataset TEXT NOT NULL CHECK(dataset IN ('flown','bs')), added_at TEXT NOT NULL);
 -- Auto tagging runs a file's steps in position order. A deleted step stays, so old tags keep its name.
+-- A step with a role (mapping or starts) is the one that rule file is loaded into.
 CREATE TABLE steps(
     id INTEGER PRIMARY KEY, dataset TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
     columns TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '[]',
-    state TEXT NOT NULL DEFAULT 'on' CHECK(state IN ('on','off','deleted')));
+    state TEXT NOT NULL DEFAULT 'on' CHECK(state IN ('on','off','deleted')), role TEXT);
 CREATE TABLE rules(
     id INTEGER PRIMARY KEY, step_id INTEGER NOT NULL REFERENCES steps(id), line_no INTEGER NOT NULL,
     match TEXT NOT NULL, tags TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL);
@@ -119,7 +120,7 @@ def log(con, text):
 
 
 def init():
-    from .upgrade import upgrade_from_1
+    from .upgrade import upgrade_from_1, upgrade_from_2
     for folder in (data_dir(), data_dir() / "staging"):
         folder.mkdir(parents=True, exist_ok=True)
     with connect() as con:
@@ -129,6 +130,8 @@ def init():
             create(con)
     elif version == 1:
         upgrade_from_1()
+    elif version == 2:
+        upgrade_from_2()
     elif version > VERSION:
         raise UserError("This data folder was made by a newer version of the app. Update the app to open it.")
 
@@ -148,9 +151,8 @@ def create(con, fill=True):
         "INSERT INTO tag_columns(key, dataset, name, position) VALUES(?,?,?,?)",
         [(k, d, n, i) for i, (k, d, n) in enumerate(defaults.TAG_COLUMNS)])
     con.executemany(
-        "INSERT INTO steps(dataset, position, name, columns) VALUES(?,?,?,?)",
-        [(d, i, name, json.dumps([{"col": c, "op": op} for c, op in cols]))
-         for d in defaults.DATASETS for i, (name, cols) in enumerate(defaults.STEPS)])
+        "INSERT INTO steps(dataset, position, name, role, columns) VALUES(?,?,?,?,?)",
+        [(d, i, name, role, json.dumps(cols)) for d in defaults.DATASETS for i, (name, role, cols) in enumerate(defaults.STEPS[d])])
     con.executemany(
         "INSERT INTO reports(name, definition) VALUES(?, ?)",
         [(name, json.dumps(d)) for name, d in defaults.REPORTS])

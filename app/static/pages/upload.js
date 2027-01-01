@@ -1,4 +1,5 @@
-import { amount, api, busy, count, errorNote, fileName, fill, h, head, icon, lines, loadMeta, meta, month, note, select, sendFile, splitBar, state, table } from "../ui.js";
+import { ruleFileDialog } from "./rules.js";
+import { amount, api, busy, count, errorNote, fileName, fill, h, head, icon, lines, loadMeta, meta, month, note, select, sendFile, splitBar, state, table, when } from "../ui.js";
 
 const NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -19,9 +20,29 @@ export async function render(root) {
       select(years, y, { "aria-label": "Year", onchange: (e) => set(e.target.value, m) }));
     cards.forEach((c) => c.draw());
   }
+  const ruleFiles = h("section", { class: "panel rule-files" });
+  const drawRules = async () => { await loadMeta(); fill(ruleFiles, rulesPanel(drawRules)); };
+  fill(ruleFiles, rulesPanel(drawRules));
   drawPeriod();
-  fill(root, head("Upload files", "Each file is checked before anything is saved, then the auto tagging steps run on it.", picker),
-    h("div", { class: "two" }, cards.map((c) => c.el)));
+  fill(root, head("Upload files", "Each file is checked before anything is saved, then the auto tagging steps run on it: first Mapping, then Starts.", picker),
+    // The rule files come first until they are loaded; after that the month's files matter most.
+    Object.values(meta.steps).flat().some((s) => s.role && s.rules)
+      ? [h("div", { class: "two" }, cards.map((c) => c.el)), ruleFiles] : [ruleFiles, h("div", { class: "two" }, cards.map((c) => c.el))]);
+}
+
+/** The two rule files: what is loaded now, and a button to load a newer one. */
+function rulesPanel(redraw) {
+  const step = (file, role) => meta.steps[file].find((s) => s.role === role);
+  const mapping = step("bs", "mapping"), starts = { bs: step("bs", "starts"), flown: step("flown", "starts") };
+  const loaded = (s) => (s?.updated_at ? `last changed ${when(s.updated_at)}` : "nothing loaded yet");
+  const newest = [starts.bs, starts.flown].filter((s) => s.updated_at).sort((a, b) => (a.updated_at < b.updated_at ? 1 : -1))[0];
+  const row = (title, text, detail, s) => h("div", { class: "rule-file" }, icon("sheet", 22), h("div", { class: "grow" }, h("h3", {}, title), h("p", { class: "small muted" }, text), h("p", { class: "small" }, detail)),
+    h("button", { class: detail.startsWith("0 rules") ? "primary" : "", onclick: () => ruleFileDialog(s, redraw) }, detail.startsWith("0 rules") ? "Load file" : "Load a newer file"));
+  const none = !mapping.rules && !starts.bs.rules && !starts.flown.rules, total = starts.bs.rules + starts.flown.rules;
+  return [h("div", { class: "stack tight" }, h("h2", {}, "Rule files"),
+    h("p", { class: none ? "note warn" : "muted small" }, none ? "Load these two before the month's files, so lines are tagged as they come in." : "New rules are used on the next upload. For a month that is already uploaded, open Test run.")),
+  row("Mapping", "BS, by Nominal and Sub", `${count(mapping.rules)} rules, ${loaded(mapping)}`, mapping),
+  row("Starts", "BS and Flown, by how the description starts", `${count(total)} rules (BS ${count(starts.bs.rules)}, Flown ${count(starts.flown.rules)}), ${loaded(newest)}`, { ...starts.bs, rules: total })];
 }
 
 class Card {
@@ -57,7 +78,8 @@ class Card {
 
   accept(result) {
     this.result = result; this.step = "checked"; this.error = null;
-    this.toAdd = new Set(result.nominals.new.map((n) => n.nominal));
+    // A nominal in the Mapping file is a BS nominal, so it is not ticked for Flown.
+    this.toAdd = new Set(result.nominals.new.filter((n) => this.file === "bs" || !n.mapped).map((n) => n.nominal));
     this.skipBlank = true;
   }
 
@@ -92,11 +114,13 @@ class Card {
   }
 
   newNominals(found) {
-    const all = found.every((n) => this.toAdd.has(n.nominal));
+    const all = found.every((n) => this.toAdd.has(n.nominal)), mapped = found.filter((n) => n.mapped);
     const tick = (n, on) => (on ? this.toAdd.add(n) : this.toAdd.delete(n));
     return h("div", { class: "stack tight" },
       h("h3", {}, `${found.length} new ${found.length === 1 ? "nominal" : "nominals"}`),
       h("p", { class: "small muted" }, `Tick the ones that belong on the ${this.name} list. The others come in this time only, and you will be asked again next time.`),
+      mapped.length > 0 && (this.file === "bs" ? h("p", { class: "small" }, mapped.length === found.length ? "All of them are in your Mapping file." : `${count(mapped.length)} of ${count(found.length)} are in your Mapping file.`)
+        : note("warn", `In your Mapping file, which is for BS: ${mapped.slice(0, 12).map((n) => n.nominal).join(", ")}${mapped.length > 12 ? "…" : ""}. Check that this really is the Flown file.`)),
       table([
         { name: "", head: h("input", { type: "checkbox", "aria-label": "Tick all", checked: all, onchange: (e) => { found.forEach((n) => tick(n.nominal, e.target.checked)); this.draw(); } }),
           cell: (n) => h("input", { type: "checkbox", "aria-label": `Add ${n.nominal} to the ${this.name} list`, checked: this.toAdd.has(n.nominal), onchange: (e) => { tick(n.nominal, e.target.checked); this.draw(); } }) },
