@@ -132,6 +132,7 @@ class Card {
           token: this.result.token, dataset: this.file, period, replace, skip_blank_nominal: this.skipBlank,
           add_nominals: nominals.filter((n) => this.toAdd.has(n)), one_off_nominals: nominals.filter((n) => !this.toAdd.has(n)) });
         this.saved.period = period; this.step = "done";
+        Object.assign(state, { file: this.file, period });  // the other pages open on what was just uploaded
         await loadMeta();
       } catch (e) { this.error = e; }
       this.draw();
