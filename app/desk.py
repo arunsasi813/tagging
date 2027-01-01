@@ -1,5 +1,6 @@
 """The app's windows: the main one, the search window beside it, and the Save as window."""
 import json
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -20,9 +21,18 @@ class Desk:
     def open_main(self, bridge):
         self._bridge = bridge
         self.main = webview.create_window(
-            TITLE, str(PAGES / "index.html"), js_api=bridge, width=1440, height=900, min_size=(900, 600),
+            TITLE, str(PAGES / "index.html"), js_api=bridge, min_size=(900, 600), **self._size(),
             text_select=True, zoomable=True, background_color="#F6F7F9")
         self.main.events.closed += self._main_closed
+
+    def _size(self):
+        """A comfortable size, or the whole screen when that does not fit (a small or zoomed-in one)."""
+        width, height = 1440, 900
+        if sys.platform != "win32":
+            return {"width": width, "height": height}
+        screen = webview.screens[0]
+        fits = screen.width > width + 20 and screen.height > height + 50
+        return {"width": min(width, screen.width - 40), "height": min(height, screen.height - 80), "maximized": not fits}
 
     def _main_closed(self):
         if self.search:

@@ -18,6 +18,8 @@ def main():
 
     # Some Windows PCs have .js registered as plain text, and pages refuse scripts served that way.
     mimetypes.add_type("text/javascript", ".js")
+    if os.environ.get("TAGGING_DEBUG_PORT"):  # lets windows/check.py look into the windows
+        webview.settings["REMOTE_DEBUGGING_PORT"] = int(os.environ["TAGGING_DEBUG_PORT"])
     desk = Desk()
     desk.open_main(Bridge(desk))  # the page's first call (actions.start) opens the data folder
     try:

@@ -47,7 +47,7 @@ class Pc:
         self.settings = Path(tempfile.mkdtemp(prefix=name))
 
     def start(self):
-        env = os.environ | {"TAGGING_SETTINGS_DIR": str(self.settings), "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={self.port}"}
+        env = os.environ | {"TAGGING_SETTINGS_DIR": str(self.settings), "TAGGING_DEBUG_PORT": str(self.port)}
         began = time.time()
         self.process = subprocess.Popen([EXE], env=env)
         while True:

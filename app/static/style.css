@@ -243,7 +243,7 @@ body.search { padding: 16px 18px 32px; }
 @media (max-width: 1080px) {
   body.app { grid-template-columns: 62px minmax(0, 1fr); }
   nav { padding-inline: 10px; align-items: center; }
-  nav a span:not(.icon), .brand span, nav button.theme span:not(.icon) { display: none; }
+  nav a span:not(.icon), nav .brand span, nav button.theme span:not(.icon) { display: none; }
   .brand { padding-inline: 0; }
   main { padding-right: 20px; }
   .beside { grid-template-columns: minmax(0, 1fr); }

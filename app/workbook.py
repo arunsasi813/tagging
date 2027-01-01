@@ -51,7 +51,7 @@ def read_table(path, names, min_matches):
         raise UserError("This file could not be opened as an Excel workbook. Save it as .xlsx and try again.") from e
     best = None
     for name in sheets:
-        top = book.get_sheet_by_name(name).to_python(skip_empty_area=False, nrows=HEADER_SEARCH_ROWS)
+        top = book.get_sheet_by_name(name, load_merged_cells=False).to_python(skip_empty_area=False, nrows=HEADER_SEARCH_ROWS)
         for i, cells in enumerate(top):
             index, extra, duplicates = _match_header(cells, names)
             if len(index) >= min_matches and (best is None or len(index) > len(best.index)):
@@ -62,7 +62,7 @@ def read_table(path, names, min_matches):
         raise UserError(
             f"No header row found. Looked for the column names in the first {HEADER_SEARCH_ROWS} rows of every sheet: "
             + ", ".join(book.sheet_names) + ".")
-    data = book.get_sheet_by_name(best.sheet).to_python(skip_empty_area=False)
+    data = book.get_sheet_by_name(best.sheet, load_merged_cells=False).to_python(skip_empty_area=False)
     best.header = data[best.header_row - 1]
     best.rows = [
         (i + 1, cells) for i, cells in enumerate(data)
