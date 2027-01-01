@@ -2,7 +2,7 @@
 import json
 from collections import Counter
 
-from . import db, store
+from . import db, rules, store
 from .db import UserError, column_key
 from .defaults import CORE_COLUMNS, DATASETS, DTYPES, OPTIONS
 from .values import CONVERT, norm_code, norm_header, to_text
@@ -125,6 +125,7 @@ def update_column(con, key, name, dtype, required):
     con.execute(
         "UPDATE columns SET name = ?, dtype = ?, required = ? WHERE key = ?",
         (name, dtype, int(required or key in CORE_COLUMNS), key))
+    rules.check_conditions(con)
 
 
 def _batches(con):
@@ -132,7 +133,7 @@ def _batches(con):
 
 
 def _keys_in_files(con):
-    return {k for b in _batches(con) for k in store.load(b).column_names}
+    return {k for b in _batches(con) for k in store.names(b)}
 
 
 def _convert_saved(con, column, dtype):
@@ -161,9 +162,11 @@ def delete_column(con, key):
     column = _column(con, key)
     if key in CORE_COLUMNS:
         raise UserError(f"{column['name']} is needed by the app and cannot be removed.")
-    if any(v is not None for b in _batches(con) for v in store.values(store.read(store.path_of(b), [key]), key)):
+    if any(len(a) > a.null_count for b in _batches(con) for a in store.columns(b, {key}).values()):
         raise UserError(f"{column['name']} has saved data, so it cannot be removed.")
-    steps = [r["name"] for r in con.execute("SELECT * FROM steps WHERE state <> 'deleted'") if f'"{key}"' in r["columns"] + r["scope"]]
+    steps = [r["name"] for r in con.execute(
+        "SELECT name, columns || scope || ifnull((SELECT group_concat(match) FROM rules WHERE step_id = steps.id AND active = 1), '') AS uses "
+        "FROM steps WHERE state <> 'deleted'") if f'"{key}"' in r["uses"]]
     if steps:
         raise UserError(f"{column['name']} is used by the auto tagging step {steps[0]}. Take it out there first.")
     con.execute("DELETE FROM columns WHERE key = ?", (key,))

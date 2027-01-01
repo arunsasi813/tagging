@@ -65,7 +65,7 @@ async function folder(body) {
       const now = await api("choose_folder");
       if (now) { toast(`Now using ${now.path}`); location.hash = "#/periods"; }
     }) }, "Use another folder")),
-    h("dl", { class: "facts" }, [["periods / month", "The lines of each upload with their tags, one Parquet file per upload"], ["periods / month / originals", "Every column and row of each file as it was uploaded, in Parquet"],
+    h("dl", { class: "facts" }, [["periods / month", "The lines of each upload with their tags, one Parquet file per upload"], ["periods / month / tags", "The tags as they are now, once any of them was changed after the upload"], ["periods / month / originals", "Every column and row of each file as it was uploaded, in Parquet"],
       ["generated", "Every report, tagged file and test run you made, in Parquet"], ["tagging.db", "Steps, rules, nominals, report set-ups and settings"]]
       .map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
     h("p", { class: "muted" }, "To make a backup, or to move the data to another place, close the app and copy the whole folder. Then choose the new folder here.")));

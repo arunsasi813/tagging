@@ -55,6 +55,9 @@ class App:
         folder.choose(self.picks)
         return folder.state()
 
+    def lines_changed(self, **change):
+        self.windows.append(("lines_changed", change))
+
     def use_tags(self, **found):
         self.windows.append(("use_tags", found))
 

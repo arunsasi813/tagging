@@ -2,7 +2,7 @@
 import json
 import sqlite3
 
-from app import db, defaults
+from app import db, defaults, store
 
 from .conftest import App, gl, sheet
 
@@ -87,6 +87,12 @@ def test_an_interrupted_upgrade_starts_again(tmp_path, monkeypatch):
     assert App(tmp_path).lines()["total"] == 3
 
 
+def before_version_5(con):
+    con.execute("ALTER TABLE steps DROP COLUMN kind")
+    con.execute("ALTER TABLE batches DROP COLUMN tags_path")
+    con.execute("ALTER TABLE batches DROP COLUMN summary")
+
+
 def version_2(tmp_path, monkeypatch):
     """A folder as the second version left it: two guessed steps per file, and the year kept as text."""
     monkeypatch.setenv("TAGGING_DATA_DIR", str(tmp_path / "data"))
@@ -95,6 +101,7 @@ def version_2(tmp_path, monkeypatch):
     with db.transaction() as con:
         con.execute("DELETE FROM steps")
         con.execute("ALTER TABLE steps DROP COLUMN role")
+        before_version_5(con)
         con.execute("UPDATE columns SET dtype = 'text' WHERE key = 'c_financial_year'")
         for dataset in ("flown", "bs"):
             for position, (name, cols) in enumerate(guessed):
@@ -144,6 +151,7 @@ def version_3(app, *texts, op="starts_with"):
                     (json.dumps([{"col": "c_description", "op": op, "label": "Text"}]),))
         for text in texts:
             rule(con, app_step(con), {"c_description": text}, {"t_primary_tag": text})
+        before_version_5(con)
         con.execute("PRAGMA user_version = 3")
     db.init()
     return [r["match"]["c_description"] for r in app.ok("get_rules", step_id=app.step("bs", "Starts"))]
@@ -161,3 +169,19 @@ def test_texts_without_signs_keep_finding_the_same_lines(app):
 
 def test_texts_from_a_file_that_uses_the_signs_stay_as_they_are(app):
     assert version_3(app, "FUEL", "TAX%", "%GB") == ["FUEL", "TAX%", "%GB"]
+
+
+def test_a_folder_of_version_4_opens_with_its_tags_as_they_were(app, tmp_path):
+    app.load("flown", gl([{"Nominal": "4001", "Description": "FEE"}, {"Nominal": "4001", "Description": "FUEL"}]))
+    app.by_hand([2], t_tag="Fee")
+    with db.transaction() as con:  # version 4 had the changed tags in the same file as the lines
+        batch = db.active_batch(con, "flown", "2026-11")
+        store.write(store.path_of(batch), store.load(batch))
+        before_version_5(con)
+        con.execute("PRAGMA user_version = 4")
+    store.forget()
+    db.init()
+    assert app.tags("flown", "t_tag", "tagged_by") == [("Fee", "Manual"), (None, None)]
+    assert all(s["kind"] == "rules" for s in app.ok("meta")["steps"]["flown"])
+    app.by_hand([3], t_tag="Fuel")
+    assert app.tags() == ["Fee", "Fuel"]

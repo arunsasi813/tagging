@@ -3,7 +3,7 @@ import json
 import re
 import shutil
 import tempfile
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -13,7 +13,7 @@ import pyarrow as pa
 from . import db, rules, settings, store, tagging
 from .db import UserError, source_key
 from .defaults import DATASETS, GL_DATE, NOMINAL, STARTS_FLOWN_TAG, VALUE
-from .values import CONVERT, norm_code, norm_header, to_date, to_text
+from .values import convert, norm_code, norm_header, to_text
 from .workbook import Writer, read_table
 
 EXAMPLES = 5
@@ -61,18 +61,35 @@ def parse(con, path, dataset):
     row_nos = [row_no for row_no, _ in table.rows]
     lines, bad = {c["key"]: [None] * len(row_nos) for c in columns}, []
     for key, pos in table.index.items():
-        convert, values, wrong = CONVERT[types[key]], [], []
-        for row_no, cells in table.rows:
-            try:
-                values.append(convert(cells[pos]))
-            except ValueError:
-                values.append(None)
-                wrong.append({"row": row_no, "value": to_text(cells[pos])})
-        lines[key] = values
+        cells = [cells[pos] for _, cells in table.rows]
+        lines[key], wrong = convert(cells, types[key])
         if wrong:
             name = next(c["name"] for c in columns if c["key"] == key)
-            bad.append({"column": name, "dtype": types[key], "count": len(wrong), "examples": wrong[:EXAMPLES]})
+            bad.append({"column": name, "dtype": types[key], "count": len(wrong),
+                        "examples": [{"row": row_nos[at], "value": to_text(cells[at])} for at in wrong[:EXAMPLES]]})
     return Parsed(table, row_nos, lines, [t["key"] for t in tags if t["key"] in table.index], bad)
+
+
+_read = OrderedDict()  # (file, columns) -> Parsed, for the import that follows the check
+
+
+def _parsed(con, token, dataset):
+    """A chosen file as it was read for the check, so that importing it does not read it again."""
+    path, _ = staged_file(token)
+    key = str(path), dataset, json.dumps([db.upload_columns(con), db.tag_columns(con)])
+    if key not in _read:
+        while len(_read) > 1:  # the two files of a month, no more: they are large
+            _read.popitem(last=False)
+        _read[key] = parse(con, path, dataset)
+    return _read[key]
+
+
+def done_with(token):
+    """The file is imported, or not wanted after all."""
+    path, _ = staged_file(token)
+    for key in [k for k in _read if k[0] == str(path)]:
+        del _read[key]
+    path.unlink(missing_ok=True)
 
 
 def _sort_nominals(con, dataset, lines):
@@ -103,8 +120,8 @@ def check(con, token, dataset):
 
 
 def _examine(con, token, dataset):
-    path, filename = staged_file(token)
-    parsed = parse(con, path, dataset)
+    _, filename = staged_file(token)
+    parsed = _parsed(con, token, dataset)
     lines, values = parsed.lines, parsed.lines[VALUE]
     other = DATASETS["bs" if dataset == "flown" else "flown"]
     columns = db.upload_columns(con)
@@ -199,7 +216,7 @@ def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_bla
     lines, row_nos = _pick(con, dataset, parsed, chosen)
     columns, tag_keys = db.upload_columns(con), [t["key"] for t in db.tag_columns(con, dataset)]
     carried, lost = _carry_over(old, columns, tag_keys, lines) if old else (0, 0)
-    table, _ = tagging.run_steps(con, dataset, store.build(row_nos, lines, columns, tag_keys))
+    table = tagging.run_steps(con, dataset, store.build(row_nos, lines, columns, tag_keys)).table
     original = store.new_path(DATASETS[dataset], period, "originals/")
     store.write(db.data_dir() / original, _as_uploaded(parsed.table, filename))
     _go_live(con, dataset, period, filename, original, table, old)
@@ -288,18 +305,17 @@ def _as_uploaded(table, filename):
         n = 2
         while name in names:
             name, n = f"{base} ({n})", n + 1
-        cells = [c[at] if at < len(c) else None for _, c in table.rows]
+        cells = [(c[at] if at < len(c) else None) for _, c in table.rows]
         cells = [None if c == "" else c for c in cells]
-        found = [c for c in cells if c is not None]
-        if not found and name.startswith("Column "):
+        kinds = set(map(type, cells)) - {type(None)}
+        if not kinds and name.startswith("Column "):
             continue
         names.append(name)
-        if found and all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in found):
+        if kinds and kinds <= {int, float}:
             arrays.append(store.column([None if c is None else float(c) for c in cells], "number"))
-        elif found and all(isinstance(c, date) for c in found):
-            arrays.append(store.column([to_date(c) for c in cells], "date"))
         else:
-            arrays.append(store.column([to_text(c) for c in cells], "text"))
+            dtype = "date" if kinds and all(issubclass(k, date) for k in kinds) else "text"
+            arrays.append(store.column(convert(cells, dtype)[0], dtype))
     about = {"file": filename, "sheet": table.sheet, "header row": table.header_row}
     return pa.table(arrays, names=names).replace_schema_metadata({"upload": json.dumps(about)})
 

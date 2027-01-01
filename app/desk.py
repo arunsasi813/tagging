@@ -74,8 +74,8 @@ class Desk:
             return
         self._pinned = True
         self.search = webview.create_window(
-            "Search tagged lines", f"{PAGES / 'search.html'}#{quote(json.dumps(request), safe='')}", js_api=self._bridge,
-            min_size=(460, 420), on_top=True, **self._beside_main(640, 720), text_select=True, zoomable=True, background_color="#F6F7F9")
+            "Search lines", f"{PAGES / 'search.html'}#{quote(json.dumps(request), safe='')}", js_api=self._bridge,
+            min_size=(560, 460), on_top=True, **self._beside_main(980, 760), text_select=True, zoomable=True, background_color="#F6F7F9")
         self.search.events.closed += self._search_closed
 
     def _beside_main(self, width, height):
@@ -101,3 +101,9 @@ class Desk:
     def use_tags(self, dataset, tags):
         """Put tags found in the search window into the boxes on the Tag lines page."""
         return self.main.evaluate_js(f"window.useTags({json.dumps({'dataset': dataset, 'tags': tags})})")
+
+    def lines_changed(self, dataset, window):
+        """Lines were tagged in one window, so the other one reads them again."""
+        other = self.main if window == "main" else self.search
+        if other:
+            other.evaluate_js(f"window.linesChanged?.({json.dumps(dataset)})")

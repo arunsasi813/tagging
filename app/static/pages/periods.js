@@ -55,7 +55,7 @@ function pass(period, file, f, remove) {
       h("div", { class: "from" }, `Accounted value ${amount(f.value)}`),
       h("div", { class: "from", title: f.filename }, `${f.filename}, ${when(f.uploaded_at)}`)),
     h("div", { class: "stub" },
-      h("div", { class: "left-to-do big" }, f.to_tag ? count(f.to_tag) : "Done", h("small", {}, f.to_tag ? `of ${lines(f.lines)} left to tag` : `all ${lines(f.lines)} are tagged`)),
+      h("div", { class: `left-to-do big ${f.to_tag >= 100000 ? "longer" : f.to_tag >= 10000 ? "long" : ""}` }, f.to_tag ? count(f.to_tag) : "Done", h("small", {}, f.to_tag ? `of ${lines(f.lines)} left to tag` : `all ${lines(f.lines)} are tagged`)),
       h("button", { class: "primary", onclick: go("lines", file, period) }, icon("tag", 17), f.to_tag ? "Tag lines" : "View lines"),
       saveButton([icon("save", 17), "Save to Excel"], "save_tagged", { period, dataset: file }),
       h("button", { onclick: go("testrun", file, period) }, icon("test", 17), "Test run"),

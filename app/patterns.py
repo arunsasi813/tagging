@@ -27,24 +27,19 @@ class Pattern:
     kind: str    # exact, start (only a % at the end) or other
     size: int    # letters that have to be there: the more, the closer the rule is to the line
     start: str   # for exact and start: what the line has to begin with
-    clue: str    # for other: three letters every match contains, to skip most rules quickly
-    regex: re.Pattern | None
-
-    def fits(self, normalised):
-        if self.kind == "other":
-            return self.regex.fullmatch(normalised) is not None
-        return normalised == self.start if self.kind == "exact" else normalised.startswith(self.start)
 
 
 @lru_cache(maxsize=50_000)
 def parse(text) -> Pattern:
     text = re.sub(r"%+", "%", norm(text))
-    runs = [r for r in re.split(r"[%*]", text) if r]
-    size = sum(map(len, runs))
+    size = sum(c not in "%*" for c in text)
     if "%" not in text and "*" not in text:
-        return Pattern(text, "exact", size, text, "", None)
+        return Pattern(text, "exact", size, text)
     if text.endswith("%") and "%" not in text[:-1] and "*" not in text:
-        return Pattern(text, "start", size, text[:-1], "", None)
-    longest = max(runs, key=len, default="")
-    regex = re.compile("".join({"%": ".*", "*": "."}.get(c) or re.escape(c) for c in text), re.DOTALL)
-    return Pattern(text, "other", size, "", longest[:3] if len(longest) >= 3 else "", regex)
+        return Pattern(text, "start", size, text[:-1])
+    return Pattern(text, "other", size, "")
+
+
+def like(text):
+    """The same pattern for SQL's LIKE, with \\ as its escape sign."""
+    return parse(text).text.replace("\\", "\\\\").replace("_", r"\_").replace("*", "_")

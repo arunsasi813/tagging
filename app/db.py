@@ -16,7 +16,7 @@ from . import defaults
 
 ROOT = Path(__file__).resolve().parent.parent
 chosen = None            # the data folder that is open, see folder.py
-VERSION = 4
+VERSION = 5
 write_lock = threading.RLock()
 
 
@@ -42,20 +42,23 @@ CREATE TABLE nominals(
     dataset TEXT NOT NULL CHECK(dataset IN ('flown','bs')), added_at TEXT NOT NULL);
 -- Auto tagging runs a file's steps in position order. A deleted step stays, so old tags keep its name.
 -- A step with a role (mapping or starts) is the one that rule file is loaded into.
+-- A step of kind rules compares the same columns for every rule; in one of kind conditions each rule has its own.
 CREATE TABLE steps(
     id INTEGER PRIMARY KEY, dataset TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,
     columns TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '[]',
-    state TEXT NOT NULL DEFAULT 'on' CHECK(state IN ('on','off','deleted')), role TEXT);
+    state TEXT NOT NULL DEFAULT 'on' CHECK(state IN ('on','off','deleted')), role TEXT,
+    kind TEXT NOT NULL DEFAULT 'rules');
 CREATE TABLE rules(
     id INTEGER PRIMARY KEY, step_id INTEGER NOT NULL REFERENCES steps(id), line_no INTEGER NOT NULL,
     match TEXT NOT NULL, tags TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, updated_at TEXT NOT NULL);
 CREATE INDEX rules_by_step ON rules(step_id, active);
--- One row per upload. A replaced or removed upload keeps its files.
+-- One row per upload. A replaced or removed upload keeps its files. Its tags are in tags_path once any has changed
+-- (see store.py), and summary has the counts for the Overview page.
 CREATE TABLE batches(
     id INTEGER PRIMARY KEY, dataset TEXT NOT NULL, period TEXT NOT NULL, filename TEXT NOT NULL,
     path TEXT NOT NULL, original_path TEXT NOT NULL, uploaded_at TEXT NOT NULL, line_count INTEGER NOT NULL,
     state TEXT NOT NULL DEFAULT 'active' CHECK(state IN ('active','replaced','removed')),
-    changed_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1);
+    changed_at TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, tags_path TEXT, summary TEXT);
 CREATE UNIQUE INDEX one_active_batch ON batches(dataset, period) WHERE state = 'active';
 CREATE TABLE reports(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, definition TEXT NOT NULL);
 -- One row per report, tagged file or test run that was generated and kept.
@@ -119,6 +122,8 @@ def transaction():
             con.execute("ROLLBACK")
             raise
         con.execute("COMMIT")
+        from . import store
+        store.tidy(con)
 
 
 def log(con, text):
@@ -126,7 +131,8 @@ def log(con, text):
 
 
 def init():
-    from .upgrade import upgrade_from_1, upgrade_from_2, upgrade_from_3
+    from . import store
+    from .upgrade import upgrade_from_1, upgrade_from_2, upgrade_from_3, upgrade_from_4
     data_dir().mkdir(parents=True, exist_ok=True)
     with connect() as con:
         version = con.execute("PRAGMA user_version").fetchone()[0]
@@ -139,8 +145,13 @@ def init():
         upgrade_from_2()
     elif version == 3:
         upgrade_from_3()
+    elif version == 4:
+        upgrade_from_4()
     elif version > VERSION:
         raise UserError("This data folder was made by a newer version of the app. Update the app to open it.")
+    store.forget()
+    with connect() as con:
+        store.tidy(con, everything=True)
 
 
 def create(con, fill=True):

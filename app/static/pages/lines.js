@@ -22,6 +22,7 @@ export async function render(root) {
   const grouping = () => view.tab === "todo" && view.mode === "groups";
   let data, chosen = new Set(), everything = false, lastPick = null, asked = 0, suggestions = {};
   const loaded = new Map();   // row number -> line, for every line on screen
+  const cells = new Map();    // row number -> where its suggestion goes
   const opened = new Set();   // groups that are unfolded, by their first row number
 
   const query = () => ({ dataset: file, period, filters: [...TABS[view.tab][1], ...view.filters], search: view.search });
@@ -34,17 +35,29 @@ export async function render(root) {
     if (!("shown" in change) && !("keep" in change)) { view.shown = 100; opened.clear(); }
     delete change.keep;
     Object.assign(view, change);
+    // Say what is going on when it takes longer than a moment.
+    const slow = setTimeout(() => { body.dataset.wait = grouping() ? "Grouping descriptions…" : "Loading…"; }, 250);
     try {
       const result = grouping()
         ? await api("groups", { ...query(), percent: view.percent, ignore_numbers: view.ignoreNumbers, shown: view.shown })
-        : await api("lines", { ...query(), sort: view.sort, descending: view.descending, page: view.page, size: SIZE, suggest: view.tab === "todo" });
+        : await api("lines", { ...query(), sort: view.sort, descending: view.descending, page: view.page, size: SIZE });
       if (mine !== asked) return;
       data = result; chosen = new Set(); everything = false; lastPick = null; loaded.clear();
       (data.rows || []).forEach((r) => loaded.set(r.row_no, r));
     } catch (e) { if (mine === asked) toast(e.message, true); return; }
+    finally { clearTimeout(slow); if (mine === asked) delete body.dataset.wait; }
     draw();
+    if (view.tab === "todo" && !grouping()) suggestFor(mine);
   }
-  const after = async (message) => { toast(message); await refreshTags(); await load({ page: view.tab === "todo" ? 1 : view.page, keep: true }); };
+  /** The list is there at once; what past tagging suggests for it is filled in as soon as it is known. */
+  async function suggestFor(mine) {
+    const ids = data.rows.filter((r) => r.status !== "Tagged").map((r) => r.row_no);
+    const found = ids.length ? await api("suggestions_for", { dataset: file, rows: { [period]: ids } }).catch((e) => (toast(e.message, true), { [period]: {} })) : { [period]: {} };
+    if (mine !== asked) return;
+    for (const r of data.rows) { r.suggestion = found[period][r.row_no] || null; fill(cells.get(r.row_no), suggestionCell(r.suggestion, () => [r.row_no], r)); }
+    if (chosen.size) drawBar();
+  }
+  const after = async (message) => { toast(message); api("lines_changed", { dataset: file, window: "search" }); await refreshTags(); await load({ page: view.tab === "todo" ? 1 : view.page, keep: true }); };
 
   // ---------------------------------------------------------------- the page around the list
   const body = h("div", { class: "work" }), bar = h("div", {}), acceptBar = h("div", {});
@@ -76,6 +89,7 @@ export async function render(root) {
   function footer() {
     if (grouping()) {
       return h("div", { class: "row spread" }, h("span", { class: "muted" }, `${lines(data.lines)} in ${count(data.total)} ${data.total === 1 ? "group" : "groups"}, accounted value ${amount(data.value)}`),
+        data.partly && h("span", { class: "muted small" }, "There are too many different descriptions to compare all of them, so the least common ones stand by themselves. Search or filter to group those too."),
         data.groups.length < data.total && h("button", { onclick: () => load({ shown: view.shown + 200 }) }, `Show more groups (${count(data.total - data.groups.length)} left)`));
     }
     const pages = Math.max(1, Math.ceil(data.total / SIZE));
@@ -165,7 +179,7 @@ export async function render(root) {
   function lineTable() {
     if (!data.rows.length) return nothing();
     const columns = shownColumns().filter((f) => !f.tag), todo = view.tab === "todo", ids = data.rows.map((r) => r.row_no);
-    const made = data.rows.map((r, at) => lineRow(r, columns, todo && [h("td", {}, suggestionCell(r.suggestion, () => [r.row_no], r)), h("td", { onclick: (e) => e.stopPropagation() }, searchButton(r.c_description))], (e) => {
+    const made = data.rows.map((r, at) => lineRow(r, columns, todo && [cells.set(r.row_no, h("td", {}, h("span", { class: "muted small" }, "…"))).get(r.row_no), h("td", { onclick: (e) => e.stopPropagation() }, searchButton(r.c_description))], (e) => {
       const from = e.shiftKey && lastPick != null ? Math.min(at, lastPick) : at, to = e.shiftKey && lastPick != null ? Math.max(at, lastPick) : at;
       lastPick = at;
       toggle(ids.slice(from, to + 1), !chosen.has(r.row_no));
@@ -182,7 +196,7 @@ export async function render(root) {
     return el;
   }
 
-  const searchButton = (text) => iconButton("search", "Find tagged lines like this", (e) => { e.stopPropagation(); openSearch(text); }, "quiet little square");
+  const searchButton = (text) => iconButton("search", "Find lines like this in a window of its own", (e) => { e.stopPropagation(); openSearch(text); }, "quiet little square");
   const openSearch = (text) => api("open_search", { dataset: file, text: (text || "").split(/\s+/).filter((w) => w && !/\d/.test(w)).join(" ") || text || "" }).catch((e) => toast(e.message, true));
 
   // ---------------------------------------------------------------- suggestions from past tagging
@@ -249,7 +263,7 @@ export async function render(root) {
         found && h("button", { type: "button", class: "quiet little", style: "justify-content:flex-start;height:auto;flex-wrap:wrap;white-space:normal;padding-block:8px", title: `Like “${found.example.description}”, ${month(found.example.period)}`, onclick: () => inputs.fill(found.tags) }, `Fill in the ${found.percent}% suggestion`, tagPills(file, found.tags)),
         h("div", { class: "boxes" }, inputs.el), h("button", { class: "primary" }, icon("tag", 17), `Tag ${lines(n)}`),
         h("div", { class: "wrap" },
-          h("button", { type: "button", class: "little", onclick: () => openSearch(first?.c_description ?? first?.description) }, icon("search", 15), "Search tagged"),
+          h("button", { type: "button", class: "little", onclick: () => openSearch(first?.c_description ?? first?.description) }, icon("search", 15), "Find similar"),
           h("button", { type: "button", class: "little", onclick: () => makeRule(first) }, icon("plus", 15), "Make a rule")),
         mine && h("button", { type: "button", class: "quiet little", onclick: () => confirm("Give these lines back to the rules?", `Tags made by hand, accepted or uploaded on ${lines(n)} are removed, and the auto tagging steps run on them again.`, "Use the rules",
           async () => { await api("reset_lines", { selection: selection() }); await after("The steps have tagged these lines again."); }) }, "Use the rules instead")),
@@ -264,6 +278,8 @@ export async function render(root) {
     const line = first?.row_no ? first : (await api("lines", { dataset: file, period, filters: [{ col: "row_no", op: "equals", value: String(first.ids[0]) }], size: 1 })).rows[0];
     ruleDialog({ file, line, match: line, tags: inputs.values(), suggestions, onsaved: () => toast(`Rule saved. Open Test run to use it on ${month(period)}.`) });
   }
+  /** Lines were tagged in the search window (Desk.lines_changed). */
+  window.linesChanged = (dataset) => { if (dataset === file) { refreshTags(); load({ page: view.page, keep: true }); } };
   /** Called from the search window (Desk.use_tags). */
   window.useTags = ({ dataset, tags: found }) => {
     if (dataset === file && chosen.size) { inputs.fill(found); toast("Tags filled in from the search window."); return "filled"; }
@@ -279,6 +295,6 @@ export async function render(root) {
       (close) => h("button", { class: "primary", onclick: () => { state[columnsKey] = boxes.filter(([, b]) => b.checked).map(([k]) => k); close(); draw(); } }, "Show these"));
   }
 
-  fill(root, band("slim", "Tag lines", null, files, periods, h("button", { onclick: () => openSearch("") }, icon("search", 17), "Search tagged lines")), body);
+  fill(root, band("slim", "Tag lines", null, files, periods, h("button", { onclick: () => openSearch("") }, icon("search", 17), "Search lines")), body);
   await Promise.all([refreshTags(), load()]);
 }

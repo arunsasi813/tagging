@@ -4,19 +4,24 @@ The pages call these by name through the bridge (see bridge.py). An action retur
 a SaveAs when the result is a file for the person to keep, or a Window when a window has to act.
 """
 import base64
+import json
 import re
 import shutil
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
+import pyarrow as pa
+import pyarrow.compute as pc
 from pydantic import BaseModel, validate_call
 
-from . import __version__, compare, db, defaults, folder, generated, reports, rules, search, settings, similar, store, tagging, uploads
+from . import __version__, compare, db, defaults, folder, generated, reports, rules, settings, similar, store, tagging, uploads
 from .db import UserError
 from .generated import Sheet
 from .query import Fields, Sql, lines_of
+from .search import Found
 from .values import norm_code
 
 SHOWN_LINES = 500   # most rows a report or test run puts on screen; Excel always gets them all
@@ -99,10 +104,9 @@ def tags_in_use(dataset: str):
     with db.connect() as con:
         tags = [t["key"] for t in db.tag_columns(con, db.check_dataset(dataset))]
         found = {t: set() for t in tags}
-        for step in rules.list_steps(con, dataset):
-            for r in rules.list_rules(con, step["id"]):
-                for key, value in r["tags"].items():
-                    found[key].add(value)
+        for r in con.execute("SELECT DISTINCT tags FROM rules JOIN steps ON steps.id = step_id WHERE dataset = ? AND state <> 'deleted' AND active = 1", (dataset,)):
+            for key, value in json.loads(r["tags"]).items():
+                found[key].add(value)
         with Sql(l=lines_of(con, dataset, db.active_batches(con, dataset), tags)) as sql:
             for t in tags:
                 found[t] |= {r[0] for r in sql.rows(f"SELECT DISTINCT {t} FROM l WHERE {t} IS NOT NULL")}
@@ -129,29 +133,42 @@ def receive(name: str, data: str, token: str | None = None):
 @action
 def periods():
     with db.connect() as con:
-        result = {}
+        result, fresh = {}, []
         for dataset in defaults.DATASETS:
             fields = Fields(con, dataset)
+            required = [t["key"] for t in fields.tags if t["required"]]
             for batch in db.active_batches(con, dataset):
-                with Sql(l=lines_of(con, dataset, [batch], fields.needs("tagged_by", "status", defaults.VALUE))) as sql:
-                    value = sql.row(f"SELECT fsum(l.{defaults.VALUE}) FROM l")[0]
-                    result.setdefault(batch["period"], {})[dataset] = _tag_counts(sql, fields) | {
-                        "value": value or 0, "filename": batch["filename"], "uploaded_at": batch["uploaded_at"]}
+                known = json.loads(batch["summary"] or "{}")
+                if known.pop("required", None) != required:
+                    known = _summary(con, batch, fields)
+                    fresh.append((json.dumps(known | {"required": required}), batch["id"], batch["revision"]))
+                result.setdefault(batch["period"], {})[dataset] = known | {"filename": batch["filename"], "uploaded_at": batch["uploaded_at"]}
         activity = [dict(r) for r in con.execute("SELECT at, text FROM activity ORDER BY id DESC LIMIT 12")]
-        return {"periods": [{"period": p, "files": result[p]} for p in sorted(result, reverse=True)], "activity": activity}
+    if fresh:  # the counts of a month only change with its tags, so they are kept with it
+        with db.transaction() as con:
+            con.executemany("UPDATE batches SET summary = ? WHERE id = ? AND revision = ?", fresh)
+    return {"periods": [{"period": p, "files": result[p]} for p in sorted(result, reverse=True)], "activity": activity}
+
+
+def _summary(con, batch, fields):
+    with Sql(l=lines_of(con, batch["dataset"], [batch], fields.needs("tagged_by", "status", defaults.VALUE))) as sql:
+        counts = _tag_counts(sql, fields)
+        return {k: counts[k] for k in ("lines", "to_tag", "auto", "person")} | {"value": sql.row(f"SELECT fsum(l.{defaults.VALUE}) FROM l")[0] or 0}
 
 
 def _tag_counts(sql, fields):
     """How many lines are tagged, and by what. `by` is one entry per line, in the order things are tried."""
-    status = {"Tagged": 0, "Part tagged": 0, "Untagged": 0} | dict(sql.rows(f"SELECT {fields['status'].sql}, COUNT(*) FROM l GROUP BY 1"))
-    by = dict(sql.rows(f"SELECT {fields['tagged_by'].sql}, COUNT(*) FROM l GROUP BY 1"))
-    by.pop(None, None)
-    done_by = dict(sql.rows(
-        f"SELECT {fields['tagged_by'].sql} IN ('Manual', 'Suggestion'), COUNT(*) FROM l WHERE {fields['status'].sql} = 'Tagged' GROUP BY 1"))
+    status, by, done = {"Tagged": 0, "Part tagged": 0, "Untagged": 0}, {}, {True: 0, False: 0}
+    for state, name, n in sql.rows(f"SELECT {fields['status'].sql}, {fields['tagged_by'].sql}, COUNT(*) FROM l GROUP BY ALL"):
+        status[state] += n
+        if name is not None:
+            by[name] = by.get(name, 0) + n
+        if state == "Tagged":
+            done[name in ("Manual", "Suggestion")] += n
     order = {name: i for i, name in enumerate(["Manual", "Suggestion", "Uploaded file"], start=1000)}
     return {
         "lines": sum(status.values()), "status": status, "to_tag": status["Untagged"] + status["Part tagged"],
-        "auto": done_by.get(False, 0), "person": done_by.get(True, 0),
+        "auto": done[False], "person": done[True],
         "by": [{"name": k, "lines": by[k]} for k in sorted(by, key=lambda k: (order.get(k, 0), k))]}
 
 
@@ -165,13 +182,13 @@ def check_past(token: str, dataset: str):
 def commit_past(token: str, dataset: str, periods: list[str], add_nominals: list[str] = [], one_off_nominals: list[str] = []):
     with db.transaction() as con:
         result = uploads.commit_past(con, token, dataset, periods, add_nominals, one_off_nominals)
-    uploads.staged_file(token)[0].unlink(missing_ok=True)
+    uploads.done_with(token)
     return result
 
 
 def _counts_of(con, batch):
     fields = Fields(con, batch["dataset"])
-    with Sql(l=lines_of(con, batch["dataset"], [batch])) as sql:
+    with Sql(l=lines_of(con, batch["dataset"], [batch], fields.needs("tagged_by", "status"))) as sql:
         return _tag_counts(sql, fields)
 
 
@@ -233,7 +250,7 @@ def commit_upload(token: str, dataset: str, period: str, add_nominals: list[str]
                   skip_blank_nominal: bool = False, replace: bool = False):
     with db.transaction() as con:
         result = uploads.commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_blank_nominal, replace)
-    uploads.staged_file(token)[0].unlink(missing_ok=True)
+    uploads.done_with(token)
     with db.connect() as con:
         return result | _counts_of(con, db.active_batch(con, dataset, period))
 
@@ -250,48 +267,78 @@ def lines(dataset: str, period: str, filters: list[reports.Filter] = [], search:
         size, order = max(1, min(size, 500)), fields[sort].sql
         with Sql(l=lines_of(con, dataset, [batch])) as sql:
             total, value = sql.row(f"SELECT COUNT(*), fsum(l.{defaults.VALUE}) FROM l WHERE {where}", params)
+            # Which lines are on the page first, then everything about just those.
+            sql.run(f"CREATE TEMP TABLE page AS SELECT row_number() OVER () AS place, row_no FROM (SELECT l.row_no FROM l WHERE {where} "
+                    f"ORDER BY {order} IS NULL, {order} {'DESC' if descending else 'ASC'}, l.row_no LIMIT ? OFFSET ?)",
+                    [*params, size, (max(page, 1) - 1) * size])
             rows = sql.dicts(
                 f"SELECT {', '.join(f'{f.sql} AS {k}' for k, f in fields.map.items())}, "
-                f"{', '.join('l.' + db.source_key(t['key']) for t in fields.tags)} FROM l WHERE {where} "
-                f"ORDER BY {order} IS NULL, {order} {'DESC' if descending else 'ASC'}, l.row_no LIMIT ? OFFSET ?",
-                [*params, size, (max(page, 1) - 1) * size])
+                f"{', '.join('l.' + db.source_key(t['key']) for t in fields.tags)} FROM l JOIN page USING (row_no) ORDER BY place")
             counts = _tag_counts(sql, fields)
         if suggest:
-            _add_suggestions(con, dataset, fields, rows)
+            _add_suggestions(con, dataset, rows)
         return {"batch": batch["id"], "total": total, "value": value or 0, "rows": rows, "counts": counts}
 
 
-def _key(fields, row):
-    return row[defaults.NOMINAL], row["c_description"], tuple(row[t["key"]] for t in fields.tags)
-
-
-def _add_suggestions(con, dataset, fields, rows):
+def _add_suggestions(con, dataset, rows):
     open_rows = [r for r in rows if r["status"] != "Tagged"]
-    found = similar.suggest(similar.past(con, dataset), [_key(fields, r) for r in open_rows], db.options(con)["suggest_percent"])
+    if not open_rows:
+        return
+    tags = [t["key"] for t in db.tag_columns(con, dataset)]
+    asked = pa.table({"pos": pa.array(range(len(open_rows)), pa.int64()), "nominal": pa.array([r[defaults.NOMINAL] for r in open_rows], pa.string()),
+                      "description": pa.array([r["c_description"] for r in open_rows], pa.string()),
+                      **{t: pa.array([r[t] for r in open_rows], pa.string()) for t in tags}})
+    found = similar.suggest(con, dataset, asked, db.options(con)["suggest_percent"]).to_pylist()
     for r in open_rows:
-        r["suggestion"] = found.get(_key(fields, r))
+        r["suggestion"] = None
+    for s, ready in zip(found, similar.with_examples(con, dataset, found)):
+        open_rows[s["pos"]]["suggestion"] = ready
+
+
+@action
+def suggestions_for(dataset: str, rows: dict[str, list[int]]):
+    """What past tagging suggests for these lines: {month: {row number: suggestion}}. Asked for after the lines are on screen."""
+    with db.connect() as con:
+        found = Found(con, dataset, "", "open", None, False, rows).lines("", False, 1)["rows"] if any(rows.values()) else []
+        _add_suggestions(con, dataset, found)
+    result = {p: {} for p in rows}
+    for r in found:
+        if r["suggestion"]:
+            result[r["period"]][r["row_no"]] = r["suggestion"]
+    return result
+
+
+@action
+def prepare_suggestions(dataset: str):
+    """Read what was tagged before while the person is still looking around, so the Tag lines page opens quickly."""
+    with db.connect() as con:
+        similar.prepare(con, db.check_dataset(dataset))
+
+
+def _check_percent(percent):
+    if not 50 <= percent <= 100:
+        raise UserError("Choose a grouping percentage from 50 to 100.")
+
+
+def _show_groups(con, dataset, totals, found, members):
+    suggestions = similar.suggest_for_groups(con, dataset, members, db.options(con)["suggest_percent"])
+    return totals | {"groups": [{k: v for k, v in g.items() if k != "rows"} | {"rows": g["rows"], "suggestion": suggestions.get(n)}
+                                for n, g in enumerate(found, start=1)]}
 
 
 @action
 def groups(dataset: str, period: str, percent: int, ignore_numbers: bool, filters: list[reports.Filter] = [], search: str = "",
            shown: int = SHOWN_GROUPS):
     """Untagged lines grouped by how alike their descriptions are, each group with a suggestion."""
-    if not 50 <= percent <= 100:
-        raise UserError("Choose a grouping percentage from 50 to 100.")
+    _check_percent(percent)
     with db.connect() as con:
-        batch = db.active_batch(con, dataset, period)
-        found = similar.groups(con, batch, percent, ignore_numbers, [f.model_dump() for f in filters], search)
-        top = found[:shown]
-        suggestions = similar.suggest(
-            similar.past(con, dataset), [k for g in top for k in g["keys"]], db.options(con)["suggest_percent"])
-        counts = _counts_of(con, batch)
-    return {
-        "batch": batch["id"], "total": len(found), "lines": sum(len(g["ids"]) for g in found), "value": sum(g["value"] for g in found),
-        "counts": counts,
-        "groups": [{
-            "ids": g["ids"], "value": g["value"], "alike": int(g["alike"]), "wordings": len(g["wordings"]),
-            "description": g["wordings"].most_common(1)[0][0], "nominals": [n for n, _ in g["nominals"].most_common()],
-            "suggestion": similar.suggest_for_group(suggestions, g["keys"])} for g in top]}
+        batch, fields, filters = db.active_batch(con, dataset, period), Fields(con, dataset), [f.model_dump() for f in filters]
+        where, params = fields.where(filters, search)
+        needs = fields.needs(filters=filters) | fields.searched(search)
+        result = _show_groups(con, dataset, *similar.groups(con, dataset, [batch], percent, ignore_numbers, where, params, needs, shown))
+        for g in result["groups"]:
+            g["ids"] = g.pop("rows")[period]
+        return result | {"batch": batch["id"], "counts": _counts_of(con, batch)}
 
 
 class Selection(BaseModel):
@@ -331,26 +378,26 @@ def accept_suggestion(selection: Selection, tags: dict[str, str]):
     with db.transaction() as con:
         batch = selection.open(con)
         rows = tagging.chosen_rows(con, batch, **selection.picked())
-        return {"lines": tagging.set_tags(con, batch, dict.fromkeys(rows, tags), "suggestion", only_blank=True)}
+        return {"lines": tagging.set_tags(con, batch, rows, tags, "suggestion", only_blank=True)}
 
 
 def _all_suggestions(con, selection, percent):
-    batch = selection.open(con)
-    fields = Fields(con, selection.dataset)
-    where, params = fields.where(selection.picked()["filters"], selection.search)
-    tags = ", ".join("l." + t["key"] for t in fields.tags)
-    with Sql(l=lines_of(con, selection.dataset, [batch])) as sql:
-        keys = {row_no: (nominal, description, tuple(have)) for row_no, nominal, description, *have in sql.rows(
-            f"SELECT l.row_no, l.{defaults.NOMINAL}, l.c_description, {tags} FROM l WHERE {where} AND {fields['status'].sql} <> 'Tagged'", params)}
-    found = similar.suggest(similar.past(con, selection.dataset), list(keys.values()), percent)
-    return batch, {row_no: found[key]["tags"] for row_no, key in keys.items() if key in found}
+    """Every open line of the selection that has a suggestion: (the upload, a table with its row number in `pos` and the tags)."""
+    batch, fields, picked = selection.open(con), Fields(con, selection.dataset), selection.picked()
+    where, params = fields.where(picked["filters"], selection.search)
+    needs = fields.needs("row_no", "status", defaults.NOMINAL, "c_description", filters=picked["filters"]) | fields.searched(selection.search)
+    with Sql(l=lines_of(con, selection.dataset, [batch], needs)) as sql:
+        asked = sql.table(f"SELECT l.row_no AS pos, l.{defaults.NOMINAL} AS nominal, l.c_description AS description, {', '.join('l.' + t['key'] for t in fields.tags)} "
+                          f"FROM l WHERE {where} AND {fields['status'].sql} <> 'Tagged'", params)
+    found = similar.suggest(con, selection.dataset, asked, min(percent, db.options(con)["suggest_percent"]))
+    return batch, found.filter(pc.field("percent") >= percent)
 
 
 @action
 def count_suggestions(selection: Selection, percent: int):
     """How many lines have a suggestion of at least this percentage."""
     with db.connect() as con:
-        return {"lines": len(_all_suggestions(con, selection, percent)[1])}
+        return {"lines": _all_suggestions(con, selection, percent)[1].num_rows}
 
 
 @action
@@ -358,9 +405,10 @@ def accept_all_suggestions(selection: Selection, percent: int):
     """Accept every suggestion of at least this percentage. `expected` is the number of lines the person agreed to."""
     with db.transaction() as con:
         batch, found = _all_suggestions(con, selection, percent)
-        if len(found) != selection.expected:
-            raise UserError(f"The list has changed: {len(found)} lines now have a suggestion instead of {selection.expected}. Check it and try again.")
-        changed = tagging.set_tags(con, batch, found, "suggestion", only_blank=True)
+        if found.num_rows != selection.expected:
+            raise UserError(f"The list has changed: {found.num_rows} lines now have a suggestion instead of {selection.expected}. Check it and try again.")
+        given = {t["key"]: store.texts(found, t["key"]) for t in db.tag_columns(con, batch["dataset"])}
+        changed = tagging.set_tags(con, batch, found.column("pos").to_numpy(), given, "suggestion", only_blank=True)
         db.log(con, f"Accepted {db.plural(changed, 'suggestion')} of {percent}% or more for {defaults.DATASETS[batch['dataset']]} {batch['period']}")
         return {"lines": changed}
 
@@ -383,9 +431,56 @@ def use_tags(dataset: str, tags: dict[str, str]):
 
 
 @action
-def search_tagged(dataset: str, text: str = "", all_columns: bool = False, page: int = 1):
+def find_lines(dataset: str, text: str = "", scope: Literal["open", "tagged", "all"] = "all", period: str | None = None, all_columns: bool = False,
+               sort: str = "", descending: bool = False, page: int = 1, only: dict[str, list[int]] | None = None):
+    """Any line of any month by the words in it, or just these lines."""
     with db.connect() as con:
-        return search.tagged_lines(con, dataset, text, all_columns, page)
+        search = Found(con, dataset, text, scope, period, all_columns, only)
+        return search.lines(sort, descending, page) | _about(search)
+
+
+@action
+def find_groups(dataset: str, percent: int, ignore_numbers: bool, text: str = "", scope: Literal["open", "tagged", "all"] = "all",
+                period: str | None = None, all_columns: bool = False, shown: int = SHOWN_GROUPS):
+    """The same lines, grouped by how alike their descriptions are."""
+    _check_percent(percent)
+    with db.connect() as con:
+        search = Found(con, dataset, text, scope, period, all_columns)
+        return _show_groups(con, dataset, *search.groups(percent, ignore_numbers, shown)) | _about(search)
+
+
+def _about(search):
+    return {"words": len(search.words), "matched": search.matched, "batches": {b["period"]: b["id"] for b in search.batches}}
+
+
+class Picked(BaseModel):
+    """Lines selected in the search window, which can be of several months."""
+    dataset: str
+    rows: dict[str, list[int]]   # month -> row numbers
+    batches: dict[str, int]      # month -> the upload the person was looking at
+
+
+@action
+def tag_found(picked: Picked, values: dict[str, str | None], suggested: bool = False):
+    """Tag lines from the search window. With `suggested` only what is still blank is filled in."""
+    with db.transaction() as con:
+        lines = 0
+        for period, ids in picked.rows.items():
+            batch = db.active_batch(con, picked.dataset, period)
+            if batch["id"] != picked.batches.get(period):
+                raise UserError(f"A new file has been uploaded for {period}. Search again.")
+            if suggested:
+                rows = tagging.chosen_rows(con, batch, len(ids), ids)
+                lines += tagging.set_tags(con, batch, rows, {k: v for k, v in values.items() if v}, "suggestion", only_blank=True)
+            else:
+                lines += tagging.tag_by_hand(con, batch, values, expected=len(ids), ids=ids)
+    return {"lines": lines}
+
+
+@action
+def lines_changed(dataset: str, window: Literal["main", "search"]):
+    """Lines were tagged in one window: the other one shows them as they are now."""
+    return Window("lines_changed", {"dataset": dataset, "window": window})
 
 
 # ---------------------------------------------------------------- test run and rerun
@@ -397,28 +492,23 @@ KIND_NAMES = {"new": "Newly tagged", "changed": "Tag changes", "removed": "Tag r
 def test_run(period: str, dataset: str, overwrite: bool = False):
     with db.connect() as con:
         result = tagging.test_run(con, db.active_batch(con, dataset, period), overwrite)
-    changes, names, table = result.pop("changes"), result.pop("names"), result.pop("table")
-    show = {k: store.values(table, k) for k in ("row_no", defaults.NOMINAL, "c_description", defaults.VALUE)}
-    result["difference_count"] = len(changes)
-    result["lines"] = [
-        {"kind": c.kind, "column": names[c.tag], "old": c.old, "new": c.new, "rule": c.rule, "row_no": show["row_no"][c.at],
-         "nominal": show[defaults.NOMINAL][c.at], "description": show["c_description"][c.at], "value": show[defaults.VALUE][c.at]}
-        for c in changes[:SHOWN_LINES]]
-    return result
+    changes = result.pop("changes")
+    first = changes.slice(0, SHOWN_LINES)
+    shown = {"kind": "kind", "column": "tag", "old": "old", "new": "new", "rule": "rule", "row_no": "row_no",
+             "nominal": defaults.NOMINAL, "description": "c_description", "value": defaults.VALUE}
+    return result | {"difference_count": changes.num_rows, "lines": [dict(zip(shown, row)) for row in zip(*(store.values(first, c) for c in shown.values()))]}
 
 
 @action
 def save_test_run(period: str, dataset: str, overwrite: bool = False):
     with db.connect() as con:
-        result = tagging.test_run(con, db.active_batch(con, dataset, period), overwrite)
+        changes = tagging.test_run(con, db.active_batch(con, dataset, period), overwrite)["changes"]
         columns = db.upload_columns(con)
-    values = [store.values(result["table"], c["key"]) for c in columns]
-    row_nos = store.values(result["table"], "row_no")
+    kinds = [KIND_NAMES[k] for k in store.values(changes, "kind")]
     sheet = Sheet(
         "Differences", ["Difference", "Tag column", "Saved tag", "Rules give", "Rule", "Row in file", *(c["name"] for c in columns)],
         ["text"] * 5 + ["integer"] + [c["dtype"] for c in columns],
-        [[KIND_NAMES[c.kind], result["names"][c.tag], c.old, c.new, c.rule, row_nos[c.at], *(v[c.at] for v in values)]
-         for c in result["changes"]])
+        list(zip(kinds, *(store.values(changes, k) for k in ("tag", "old", "new", "rule", "row_no", *(c["key"] for c in columns))))))
     return _generated("test_run", f"{defaults.DATASETS[dataset]} {period} test run", dataset, period, period, sheet)
 
 
@@ -466,9 +556,10 @@ class StepColumn(BaseModel):
 
 
 @action
-def save_step(dataset: str, name: str, columns: list[StepColumn], scope: list[reports.Filter] = [], on: bool = True, step_id: int | None = None):
+def save_step(dataset: str, name: str, columns: list[StepColumn] = [], scope: list[reports.Filter] = [], on: bool = True, step_id: int | None = None,
+              kind: str = "rules"):
     with db.transaction() as con:
-        return rules.save_step(con, dataset, name, [c.model_dump() for c in columns], [f.model_dump() for f in scope], on, step_id)
+        return rules.save_step(con, dataset, name, [c.model_dump() for c in columns], [f.model_dump() for f in scope], on, step_id, kind)
 
 
 @action
@@ -493,6 +584,32 @@ def get_rules(step_id: int):
 def save_rule(step_id: int, match: dict[str, str | None], tags: dict[str, str | None], rule_id: int | None = None):
     with db.transaction() as con:
         return rules.save_rule(con, step_id, match, tags, rule_id)
+
+
+class Case(BaseModel):
+    """What a line has to have for one case of a step with conditions."""
+    all: bool = True                   # every condition has to hold, or any of them
+    conditions: list[reports.Filter]
+
+
+@action
+def save_case(step_id: int, match: Case, tags: dict[str, str | None], rule_id: int | None = None):
+    with db.transaction() as con:
+        return rules.save_rule(con, step_id, match.model_dump(), tags, rule_id)
+
+
+@action
+def count_case(step_id: int, match: Case, period: str):
+    """How many lines of a month a case fits, to check it before saving. None when that depends on other steps."""
+    with db.connect() as con:
+        batch = db.active_batch(con, rules.get_step(con, step_id)["dataset"], period)
+        return {"lines": rules.count_case(con, step_id, match.model_dump(), batch), "of": batch["line_count"]}
+
+
+@action
+def order_cases(step_id: int, ids: list[int]):
+    with db.transaction() as con:
+        rules.order_rules(con, step_id, ids)
 
 
 @action

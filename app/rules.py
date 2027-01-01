@@ -2,10 +2,13 @@
 import json
 import re
 
+import numpy as np
+import pyarrow as pa
+
 from . import db, patterns
 from .db import UserError
 from .defaults import DATASETS, STARTS_FLOWN_TAG
-from .query import Fields, fits
+from .query import Fields, Sql, condition, lines_of
 from .values import norm, norm_code, norm_header, to_text
 from .workbook import Writer, read_table
 
@@ -14,7 +17,7 @@ def list_steps(con, dataset):
     names = {c["key"]: c["name"] for c in db.upload_columns(con)}
     loaded = {r[0]: r for r in con.execute("SELECT step_id, COUNT(*), MAX(updated_at) FROM rules WHERE active = 1 GROUP BY step_id")}
     return [
-        {"id": s["id"], "name": s["name"], "on": s["state"] == "on", "scope": json.loads(s["scope"]), "role": s["role"],
+        {"id": s["id"], "name": s["name"], "on": s["state"] == "on", "scope": json.loads(s["scope"]), "role": s["role"], "kind": s["kind"],
          "rules": loaded[s["id"]][1] if s["id"] in loaded else 0, "updated_at": loaded[s["id"]][2] if s["id"] in loaded else None,
          "columns": [c | {"name": names.get(c["col"], c["col"])} for c in json.loads(s["columns"])]}
         for s in con.execute(
@@ -28,8 +31,8 @@ def get_step(con, step_id):
     return next(s for s in list_steps(con, row["dataset"]) if s["id"] == step_id) | {"dataset": row["dataset"]}
 
 
-def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
-    """Add a step at the end, or change one."""
+def save_step(con, dataset, name, columns, scope, on=True, step_id=None, kind="rules"):
+    """Add a step at the end, or change one. What kind a step is never changes."""
     name = (name or "").strip()
     if not name:
         raise UserError("Give the step a name.")
@@ -38,7 +41,13 @@ def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
     if any(s["name"].casefold() == name.casefold() and s["id"] != step_id for s in list_steps(con, dataset)):
         raise UserError(f"There is already a step called {name}.")
     fields = Fields(con, dataset)
-    if not columns:
+    old = get_step(con, step_id) if step_id is not None else None
+    kind = old["kind"] if old else kind
+    if kind not in ("rules", "conditions"):
+        raise UserError("Choose what kind of step this is.")
+    if kind == "conditions":
+        columns = []
+    elif not columns:
         raise UserError("Choose at least one column to compare.")
     if len({c["col"] for c in columns}) != len(columns):
         raise UserError("Each column can be used once per step.")
@@ -49,8 +58,7 @@ def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
         if fields[f["col"]].kind == "info":
             raise UserError(f"{fields[f['col']].name} cannot be used to limit a step.")
     fields.where(scope)
-    old = get_step(con, step_id) if step_id is not None else None
-    if old:
+    if old and kind == "rules":
         labels = {c["col"]: {"label": c["label"]} for c in old["columns"] if c.get("label")}
         columns = [{"col": c["col"], "op": c["op"]} | labels.get(c["col"], {}) for c in columns]
         needed = {"mapping": "c_nominal", "starts": "c_description"}.get(old["role"])
@@ -67,8 +75,8 @@ def save_step(con, dataset, name, columns, scope, on=True, step_id=None):
     stored = (name, json.dumps(columns), json.dumps(scope), "on" if on else "off")
     if step_id is None:
         return con.execute(
-            "INSERT INTO steps(name, columns, scope, state, dataset, position) "
-            "SELECT ?, ?, ?, ?, ?, ifnull(max(position), -1) + 1 FROM steps WHERE dataset = ?", (*stored, dataset, dataset)).lastrowid
+            "INSERT INTO steps(name, columns, scope, state, dataset, kind, position) "
+            "SELECT ?, ?, ?, ?, ?, ?, ifnull(max(position), -1) + 1 FROM steps WHERE dataset = ?", (*stored, dataset, kind, dataset)).lastrowid
     con.execute("UPDATE steps SET name = ?, columns = ?, scope = ?, state = ? WHERE id = ?", (*stored, step_id))
     return step_id
 
@@ -120,11 +128,61 @@ def _clean(con, step, match, tags):
     return match, tags
 
 
+def _clean_case(con, step, match, tags):
+    """A rule of a step with conditions: {"all": bool, "conditions": [{col, op, value}]}."""
+    fields = Fields(con, step["dataset"])
+    conditions = [{"col": c["col"], "op": c["op"], "value": to_text(c.get("value"))} for c in match["conditions"]]
+    if not conditions:
+        raise UserError("Add at least one condition.")
+    for c in conditions:
+        if fields[c["col"]].kind == "info":
+            raise UserError(f"{fields[c['col']].name} cannot be used in a condition.")
+    fields.where(conditions)  # says what is wrong with a condition, if anything
+    tags = {t: to_text(v) for t, v in tags.items() if t in {t["key"] for t in fields.tags} and to_text(v)}
+    if not tags:
+        raise UserError("Fill in at least one tag to give.")
+    return {"all": bool(match["all"]), "conditions": conditions}, tags
+
+
+def check_conditions(con):
+    """Every condition still makes sense. A column that becomes a number cannot be compared with a word any more."""
+    for dataset in DATASETS:
+        fields = Fields(con, dataset)
+        for step in list_steps(con, dataset):
+            try:
+                fields.where(step["scope"])
+                for r in list_rules(con, step["id"]) if step["kind"] == "conditions" else []:
+                    fields.where(r["match"]["conditions"])
+            except UserError as e:
+                raise UserError(f"The auto tagging step {step['name']} uses this column. {e.message}") from None
+
+
+def count_case(con, step_id, match, batch):
+    """How many lines of an upload a case fits, by itself, to check it while it is being written."""
+    step = get_step(con, step_id)
+    fields = Fields(con, step["dataset"])
+    if any(fields[c["col"]].kind == "tag" for c in [*match["conditions"], *step["scope"]]):
+        return None  # depends on what the other steps give
+    parts = [conditions_sql(fields, match)] + ([fields.where(step["scope"])] if step["scope"] else [])
+    needs = fields.needs("row_no", filters=[*match["conditions"], *step["scope"]])
+    with Sql(l=lines_of(con, step["dataset"], [batch], needs)) as sql:
+        return sql.row(f"SELECT COUNT(*) FROM l WHERE {' AND '.join(f'({p})' for p, _ in parts)}", [v for _, values in parts for v in values])[0]
+
+
+def order_rules(con, step_id, ids):
+    """Put the cases of a step with conditions in this order."""
+    step = get_step(con, step_id)
+    if step["kind"] != "conditions" or sorted(ids) != sorted(r["id"] for r in list_rules(con, step_id)):
+        raise UserError("The cases have changed. Open the page again.")
+    con.executemany("UPDATE rules SET line_no = ?, updated_at = ? WHERE id = ?", [(n, db.now(), i) for n, i in enumerate(ids, start=1)])
+
+
 def save_rule(con, step_id, match, tags, rule_id=None):
     step = get_step(con, step_id)
-    match, tags = _clean(con, step, match, tags)
+    cases = step["kind"] == "conditions"
+    match, tags = (_clean_case if cases else _clean)(con, step, match, tags)
     existing = list_rules(con, step_id)
-    for r in existing:
+    for r in existing if not cases else []:
         if r["id"] != rule_id and _key(step, r["match"]) == _key(step, match):
             raise UserError(f"Line {r['line_no']} already matches exactly this. Edit that line instead.")
     values = (json.dumps(match), json.dumps(tags), db.now())
@@ -141,11 +199,16 @@ def save_rule(con, step_id, match, tags, rule_id=None):
 
 def delete_rules(con, ids):
     con.executemany("UPDATE rules SET active = 0, updated_at = ? WHERE id = ?", [(db.now(), i) for i in ids])
+    for step in con.execute(f"SELECT DISTINCT step_id FROM rules JOIN steps ON steps.id = step_id AND kind = 'conditions' "
+                            f"WHERE rules.id IN ({','.join('?' * len(ids))})", ids).fetchall():
+        order_rules(con, step["step_id"], [r["id"] for r in list_rules(con, step["step_id"])])  # cases count 1, 2, 3
 
 
 def _file_steps(con, step_id):
     """The steps that share this step's rule file: the Starts file holds both BS and Flown rules."""
     step = get_step(con, step_id)
+    if step["kind"] == "conditions":
+        raise UserError("A step with conditions is filled in on the page. It has no Excel file.")
     if step["role"] != "starts":
         return [step]
     return [get_step(con, r["id"]) for r in con.execute(
@@ -297,20 +360,36 @@ def mapped_nominals(con):
             for r in list_rules(con, s["id"]) if "c_nominal" in r["match"]}
 
 
-class Step:
-    """One auto tagging step, indexed so that a file line is compared by lookup instead of rule by rule.
+# ---------------------------------------------------------------- running the steps over many lines at once
 
-    When several rules of a step fit a line, the closest one wins: the one with the most letters
-    (not counting % and *), an exact text before one with signs, then the one with the most columns
-    filled in, then the higher line.
+class Step:
+    """One switched-on auto tagging step, turned into SQL so that it looks at all lines together.
+
+    A line gets the rule of the step that is closest to it: the one with the most letters (not counting
+    % and *), an exact text before one with signs, then the one with the most columns filled in, then the
+    higher line. In a step with conditions every rule that fits a line gives its tags, from top to bottom.
     """
 
-    def __init__(self, con, step, dtypes):
-        self.id, self.name, self.scope, self._dtypes = step["id"], step["name"], step["scope"], dtypes
-        groups = {}
-        for r in list_rules(con, step["id"]):
-            shape, key, others, letters, signs = [], [], [], 0, False
-            for c in step["columns"]:
+    def __init__(self, con, step, fields):
+        self.id, self.name, self.kind, self._fields = step["id"], step["name"], step["kind"], fields
+        self.scope = fields.where(step["scope"]) if step["scope"] else None
+        self.rules = list_rules(con, step["id"])
+        uses = {f["col"] for f in step["scope"]}
+        self.texts = set()  # columns compared as text
+        if self.kind == "conditions":
+            uses |= {c["col"] for r in self.rules for c in r["match"]["conditions"]}
+        else:
+            self._sort(step["columns"])
+            uses |= self.texts
+        self.columns = {need for col in uses for need in fields[col].needs}
+        self.looks_at_tags = any(fields[col].kind == "tag" for col in uses)
+
+    def _sort(self, columns):
+        """Put the rules in the order they win, and apart by how they compare, so each kind is one lookup."""
+        ranked = []
+        for r in self.rules:
+            shape, key, letters, signs = [], [], 0, False
+            for c in columns:
                 want = r["match"].get(c["col"])
                 if not want:
                     continue
@@ -319,51 +398,50 @@ class Step:
                     key.append(norm_code(want))
                     continue
                 p = patterns.parse(want)
-                shape.append((c["col"], p.kind, p.size))
+                shape.append((c["col"], p.kind, p.size if p.kind == "start" else 0))
+                key.append(patterns.like(want) if p.kind == "other" else p.start)
                 letters, signs = letters + p.size, signs or p.kind != "exact"
-                others.append(p) if p.kind == "other" else key.append(p.start)
             if shape:
-                table = groups.setdefault(((-letters, signs, -len(shape)), tuple(shape)), {})
-                table.setdefault(tuple(key), {}).setdefault(others[0].clue if others else "", []).append((r, others))
-        self.groups = [(rank, shape, table) for (rank, shape), table in sorted(groups.items(), key=lambda g: g[0])]
-        self.cols = sorted({col for _, shape, _ in self.groups for col, _, _ in shape} | {f["col"] for f in self.scope})
-        self._memo = {}
+                ranked.append(((-letters, signs, -len(shape), r["line_no"]), tuple(shape), key, r))
+        ranked.sort(key=lambda r: r[0])
+        self.rules = [r for *_, r in ranked]
+        self._lookups = {}
+        for at, (_, shape, key, _) in enumerate(ranked):
+            self._lookups.setdefault(shape, []).append([at, *key])
+        self.texts = {col for shape in self._lookups for col, _, _ in shape}
 
-    def best(self, get):
-        """The rule for a line, or None. `get` gives a column's value, including tags from earlier steps."""
-        values = tuple(get(c) for c in self.cols)
-        if values not in self._memo:
-            if len(self._memo) > 200_000:
-                self._memo.clear()
-            line = dict(zip(self.cols, values))
-            self._memo[values] = self._find(line) if fits(self.scope, self._dtypes, line.get) else None
-        return self._memo[values]
+    def label(self, rule):
+        return f"{self.name}, {'case' if self.kind == 'conditions' else 'line'} {rule['line_no']}"
 
-    def _find(self, line):
-        texts, codes = {c: norm(v) for c, v in line.items()}, {c: norm_code(v) for c, v in line.items()}
-        found, found_rank, pieces = None, None, {}
-        for rank, shape, table in self.groups:
-            if found and rank != found_rank:
-                break
-            key = tuple(
-                codes[col] if kind == "code" else texts[col][:size] if kind == "start" else texts[col]
-                for col, kind, size in shape if kind != "other")
-            by_clue = table.get(key)
-            if not by_clue:
-                continue
-            where = [texts[col] for col, kind, _ in shape if kind == "other"]
-            clues = {""}
-            if where:
-                if where[0] not in pieces:
-                    pieces[where[0]] = {where[0][i:i + 3] for i in range(len(where[0]))}
-                clues |= pieces[where[0]]
-            for clue in by_clue.keys() & clues:
-                for rule, others in by_clue[clue]:
-                    if all(p.fits(w) for p, w in zip(others, where)) and (found is None or rule["line_no"] < found["line_no"]):
-                        found, found_rank = rule, rank
-        return found
+    def find(self, sql):
+        """Yields (positions of lines, number of the rule for each). `l` holds the lines with the tags given so far."""
+        where, params = self.scope or ("TRUE", [])
+        if self.kind == "conditions":
+            for at, rule in enumerate(self.rules):
+                fits, more = conditions_sql(self._fields, rule["match"])
+                found = sql.arrays(f"SELECT l.pos FROM l WHERE ({fits}) AND ({where})", [*more, *params])["pos"]
+                yield found, np.full(len(found), at)
+            return
+        parts, values = [], []
+        for n, (shape, rules) in enumerate(self._lookups.items()):
+            sql.add(f"r{n}", pa.table([pa.array(c) for c in zip(*rules)], names=["rule", *(f"k{i}" for i in range(len(shape)))]))
+            on = []
+            for i, (col, kind, size) in enumerate(shape):
+                left = {"code": f"l.code_{col}", "exact": f"l.text_{col}", "start": f"left(l.text_{col}, {size})", "other": f"l.text_{col}"}[kind]
+                on.append(f"{left} LIKE r.k{i} ESCAPE '\\'" if kind == "other" else f"{left} = r.k{i}")
+            parts.append(f"SELECT l.pos, r.rule FROM l JOIN r{n} r ON {' AND '.join(on)} WHERE {where}")
+            values += params
+        if parts:
+            found = sql.arrays(f"SELECT pos, min(rule) AS rule FROM ({' UNION ALL '.join(parts)}) GROUP BY pos", values)
+            yield found["pos"], found["rule"]
+
+
+def conditions_sql(fields, match):
+    """The conditions of one case as (sql, params): all of them have to hold, or any of them."""
+    parts = [condition(fields[c["col"]], c["op"], c.get("value")) for c in match["conditions"]]
+    return (" AND " if match["all"] else " OR ").join(f"({part})" for part, _ in parts), [v for _, values in parts for v in values]
 
 
 def load_steps(con, dataset):
-    dtypes = {c["key"]: c["dtype"] for c in db.upload_columns(con)}
-    return [Step(con, s, dtypes) for s in list_steps(con, dataset) if s["on"]]
+    fields = Fields(con, dataset)
+    return [Step(con, s, fields) for s in list_steps(con, dataset) if s["on"]]

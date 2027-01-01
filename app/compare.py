@@ -6,28 +6,38 @@ import math
 from collections import Counter, OrderedDict, defaultdict
 from dataclasses import dataclass, field
 
+import numpy as np
 import pyarrow as pa
 
 from . import db, rules, store, tagging
 from .db import UserError, source_key
 from .defaults import NOMINAL, VALUE
 from .generated import Sheet
-from .query import Fields
-from .values import norm
+from .query import Fields, Sql, norm_sql
 
 FIRST = 500     # differences shown line by line; Excel gets them all
 BLANK = "(blank)"
 _months = OrderedDict()  # (file, revision, rules) -> Month
 
 
-def system_tags(con, dataset, table):
-    """What the steps give by themselves: ({tag: [values]}, {(line, tag): rule})."""
+def _held_against(con, dataset, table):
+    """Opens SQL with the table `d`: one row for each actual tag, next to what the steps give by themselves."""
     tags = [t["key"] for t in db.tag_columns(con, dataset)]
-    blank = pa.nulls(table.num_rows, pa.string())
+    blank, bare = pa.nulls(table.num_rows, pa.string()), table
     for t in tags:
-        table = store.with_column(store.with_column(table, t, blank), source_key(t), blank)
-    done, changes = tagging.run_steps(con, dataset, table)
-    return {t: store.values(done, t) for t in tags}, {(c.at, c.tag): c.rule for c in changes}
+        bare = store.with_column(store.with_column(bare, t, blank), source_key(t), blank)
+    done = tagging.run_steps(con, dataset, bare)
+    lines = {"pos": pa.array(np.arange(table.num_rows))} | {k: table.column(k) if k in table.column_names else blank for k in (
+        "row_no", NOMINAL, "c_sub_nominal", "c_description", VALUE)}
+    for t in tags:
+        lines |= {f"a_{t}": table.column(t) if t in table.column_names else blank, f"by_{t}": table.column(source_key(t)) if t in table.column_names else blank,
+                  f"s_{t}": done.new[t], f"r_{t}": pa.array(done.rule[t])}
+    sql = Sql(l=pa.table(lines), labels=pa.table({"r": np.arange(len(done.labels)), "label": pa.array(done.labels, pa.string())}))
+    sql.run("CREATE TEMP TABLE d AS SELECT d.* EXCLUDE (r), label AS rule, CASE WHEN system IS NULL THEN 'blank' "
+            f"WHEN {norm_sql('actual')} = {norm_sql('system')} THEN 'same' ELSE 'different' END AS kind FROM ("
+            + " UNION ALL ".join(f"SELECT pos, {n} AS place, '{t}' AS tag, a_{t} AS actual, by_{t} AS set_by, s_{t} AS system, r_{t} AS r, {VALUE} AS value FROM l WHERE a_{t} IS NOT NULL"
+                                 for n, t in enumerate(tags)) + ") d LEFT JOIN labels USING (r)")
+    return sql
 
 
 @dataclass
@@ -41,63 +51,35 @@ class Month:
     first: dict = field(default_factory=lambda: {"different": [], "blank": []})
 
 
-def _differences(actual, system):
-    """What one tag says about the system: None when there is no actual tag to hold it against."""
-    if actual is None:
-        return None
-    return "blank" if system is None else "same" if norm(actual) == norm(system) else "different"
-
-
-def _each_difference(table, tags, actual, system, by_rule):
-    show = {k: store.values(table, k) for k in ("row_no", NOMINAL, "c_sub_nominal", "c_description", VALUE)}
-    for at in range(table.num_rows):
-        for t in tags:
-            kind = _differences(actual[t][at], system[t][at])
-            if kind in ("different", "blank"):
-                yield at, t, actual[t][at], system[t][at], by_rule.get((at, t)), {k: v[at] for k, v in show.items()}
-
-
 def _month(con, batch, version):
-    key = (str(store.path_of(batch)), batch["revision"], version)
+    key = (str(store.path_of(batch)), batch["tags_path"], batch["revision"], version)
     if key in _months:
         _months.move_to_end(key)
         return _months[key]
-    table = store.load(batch)
-    tags = [t["key"] for t in db.tag_columns(con, batch["dataset"])]
-    actual = {t: store.values(table, t) for t in tags}
-    system, by_rule = system_tags(con, batch["dataset"], table)
-    amounts, m = store.values(table, VALUE), Month(batch["period"])
-    for at, value in enumerate(amounts):
-        m.lines["all"] += 1
-        found = set()
-        for t in tags:
-            a, s = actual[t][at], system[t][at]
-            kind = _differences(a, s)
-            if kind is None:
-                continue
-            found.add(kind)
-            m.columns[t]["actual"] += 1
-            m.columns[t]["given"] += s is not None
-            m.columns[t]["same"] += kind == "same"
-            theirs = m.tags[t, a]
-            theirs[0] += 1
-            theirs[1] += value or 0
-            ours = m.tags[t, a if kind == "same" else s]  # the same tag in other capitals is the same tag
-            ours[2] += 1
-            ours[3] += value or 0
-        if found:
-            m.lines["compared"] += 1
-            result = "different" if "different" in found else "blank" if "blank" in found else "right"
-            m.lines[result] += 1
-            m.value_different += (value or 0) if result == "different" else 0
-    for at, t, a, s, rule, line in _each_difference(table, tags, actual, system, by_rule):
-        pair = m.pairs[t, a, s, rule]
-        pair[0] += 1
-        pair[1] += line[VALUE] or 0
-        pair[2] = pair[2] or line["c_description"]
-        shown = m.first["blank" if s is None else "different"]
-        if len(shown) < FIRST:
-            shown.append((t, a, s, rule, line))
+    m = Month(batch["period"])
+    with _held_against(con, batch["dataset"], store.load(batch)) as sql:
+        m.lines["all"] = batch["line_count"]
+        for result, n, value in sql.rows(
+                "SELECT CASE WHEN different THEN 'different' WHEN blank THEN 'blank' ELSE 'right' END AS result, count(*), fsum(value) FROM "
+                "(SELECT bool_or(kind = 'different') AS different, bool_or(kind = 'blank') AS blank, any_value(value) AS value FROM d GROUP BY pos) GROUP BY result"):
+            m.lines[result] = n
+            m.lines["compared"] += n
+            if result == "different":
+                m.value_different = value or 0
+        for t, actual, given, same in sql.rows("SELECT tag, count(*), count(system), count(*) FILTER (kind = 'same') FROM d GROUP BY tag"):
+            m.columns[t].update(actual=actual, given=given, same=same)
+        for t, tag, n, value in sql.rows("SELECT tag, actual, count(*), fsum(value) FROM d GROUP BY tag, actual"):
+            m.tags[t, tag][0:2] = n, value or 0
+        # The same tag in other capitals is the same tag.
+        for t, tag, n, value in sql.rows("SELECT tag, CASE WHEN kind = 'same' THEN actual ELSE system END AS given, count(*), fsum(value) FROM d GROUP BY tag, given"):
+            m.tags[t, tag][2:4] = n, value or 0
+        for t, actual, system, rule, n, value, example in sql.rows(
+                "SELECT tag, actual, system, rule, count(*), fsum(d.value), arg_min(l.c_description, pos) FROM d JOIN l USING (pos) WHERE kind <> 'same' "
+                "GROUP BY tag, actual, system, rule ORDER BY min(pos), min(place)"):
+            m.pairs[t, actual, system, rule] = [n, value or 0, example]
+        for kind in m.first:
+            m.first[kind] = [(t, a, s, rule, dict(zip(("row_no", NOMINAL, "c_description", VALUE), line))) for t, a, s, rule, *line in sql.rows(
+                f"SELECT tag, actual, system, rule, l.row_no, l.{NOMINAL}, l.c_description, l.{VALUE} FROM d JOIN l USING (pos) WHERE kind = ? ORDER BY pos, place LIMIT {FIRST}", [kind])]
     _months[key] = m
     while len(_months) > 48:
         _months.popitem(last=False)
@@ -177,13 +159,12 @@ def sheet(con, dataset, periods):
     set_by = {"manual": "By hand", "suggestion": "Suggestion", "file": "Uploaded file"} | {f"step:{s['id']}": s["name"] for s in label.steps}
     rows = []
     for batch in _chosen(con, dataset, periods):
-        table = store.load(batch)
-        actual = {t: store.values(table, t) for t in names}
-        source = {t: store.values(table, source_key(t)) for t in names}
-        system, by_rule = system_tags(con, dataset, table)
-        for at, t, a, s, rule, line in _each_difference(table, names, actual, system, by_rule):
-            rows.append([batch["period"], line["row_no"], line[NOMINAL], line["c_sub_nominal"], line["c_description"], line[VALUE],
-                         names[t], a, s, "System left it blank" if s is None else "Different", rule, set_by.get(source[t][at], source[t][at])])
+        with _held_against(con, dataset, store.load(batch)) as sql:
+            for row_no, nominal, sub, description, value, t, a, system, kind, rule, source in sql.rows(
+                    f"SELECT l.row_no, l.{NOMINAL}, l.c_sub_nominal, l.c_description, l.{VALUE}, tag, actual, system, kind, rule, set_by "
+                    "FROM d JOIN l USING (pos) WHERE kind <> 'same' ORDER BY pos, place"):
+                rows.append([batch["period"], row_no, nominal, sub, description, value, names[t], a, system,
+                             "System left it blank" if kind == "blank" else "Different", rule, set_by.get(source, source)])
 
     return Sheet(
         "Differences", ["Month", "Row in file", "Nominal", "Sub Nominal", "Description", "Accounted value", "Tag column", "Actual tag", "System tag",

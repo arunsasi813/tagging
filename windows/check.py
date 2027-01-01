@@ -203,17 +203,33 @@ def main(play):
     page.wait_for_selector(".clickable tbody tr")
     ana.shot("tag-lines")
 
-    page.get_by_role("button", name="Search tagged lines").first.click()
+    page.get_by_role("button", name="Search lines").first.click()
     time.sleep(3)
     # It is a window of its own, out of reach from here, so use the keyboard: search, then press the first "Use".
-    keys("Search tagged lines", "interline")
+    keys("Search lines", "interline")
     time.sleep(1.5)
     desktop("two-windows")
-    keys("Search tagged lines", "{TAB}", "{TAB}", "{ENTER}")
+    keys("Search lines", "{TAB}", "{TAB}", "{TAB}", "{TAB}", "{ENTER}")  # past All columns, Lines and Groups
     page.get_by_text("Tags ready").first.wait_for()
     page.locator(".clickable tbody tr input").first.check()
     print("tag handed over by the search window:", page.locator(".tagbar input").first.input_value(), flush=True)
     assert page.locator(".tagbar input").first.input_value() == "Interline"
+
+    nav(page, "Auto tagging")
+    page.get_by_role("button", name="Add a step").click()
+    page.get_by_label("Name", exact=True).fill("Small fees")
+    page.get_by_role("button", name="Save step").click()
+    page.locator(".condition input").first.fill("fee")
+    page.get_by_role("button", name="Add a condition").click()
+    page.locator(".condition select").nth(2).select_option("c_accounted_value_sum")
+    page.locator(".condition select").nth(3).select_option("less")
+    page.locator(".condition input").nth(1).fill("1000")
+    page.locator("dialog label.field input").last.fill("Small fee")
+    page.locator(".fits b").wait_for()
+    print("case fits:", page.locator(".fits").inner_text(), flush=True)
+    page.get_by_role("button", name="Save case").click()
+    page.locator(".case").first.wait_for()
+    ana.shot("conditions")
 
     nav(page, "Overview")
     page.get_by_role("button", name="Save to Excel").first.click(no_wait_after=True)

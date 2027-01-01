@@ -1,4 +1,7 @@
-from app.query import OPS, fits
+import pytest
+
+from app import store
+from app.query import OPS
 
 from .conftest import gl
 
@@ -130,18 +133,121 @@ def test_a_deleted_step_keeps_its_name_on_lines_it_tagged(app):
     assert app.ok("test_run", **NOV)["counts"]["removed"] == 1
 
 
-def test_filters_mean_the_same_in_a_step_and_on_a_page(app):
-    """Steps test filters in Python and pages in SQL. Both must pick the same lines."""
-    values = [None, "Fuel A", "fuel b", "10", "9"]
-    amounts = [None, 5.0, -5.0, 10.0, 9.0]
+def holds(op, have, want, number):
+    """What each comparison means, written out once more to hold the SQL against."""
+    if op in ("blank", "not_blank"):
+        return (have is None) == (op == "blank")
+    if have is None:
+        return op in ("not_equals", "not_contains")
+    text = (str(int(have)) if number else have).lower()
+    words = {"starts_with": text.startswith, "ends_with": text.endswith, "contains": text.__contains__}
+    if op in words:
+        return words[op](want.lower())
+    if op == "not_contains":
+        return want.lower() not in text
+    if op == "matches":
+        return text == want.lower()
+    cast = float if number else str.lower
+    a = have if number else text
+    if op == "one_of":
+        return a in [cast(w.strip()) for w in want.split(",")]
+    b = cast(want)
+    return {"equals": a == b, "not_equals": a != b, "greater": a > b, "at_least": a >= b, "less": a < b, "at_most": a <= b}[op]
+
+
+def test_comparisons_mean_the_same_on_a_page_and_in_a_step(app):
+    values, amounts = [None, "Fuel A", "fuel b", "10", "9"], [None, 5.0, -5.0, 10.0, 9.0]
     app.load("flown", gl([{"Nominal": "4001", "Category": v, "Entered Value SUM": a} for v, a in zip(values, amounts)]))
-    dtypes = {"c_category": "text", "c_entered_value_sum": "number"}
     rows = app.lines()["rows"]
+    step = app.ok("save_step", dataset="flown", name="Checks", kind="conditions")
     for col, tries in (("c_category", ["FUEL A", "fuel", "9", "10, fuel b"]), ("c_entered_value_sum", ["5", "9", "10, 9"])):
         for op in sorted(OPS):
             for value in tries:
-                if col == "c_entered_value_sum" and "," in value and op != "one_of":
+                number = col == "c_entered_value_sum"
+                if number and "," in value and op != "one_of":
                     continue
                 f = [{"col": col, "op": op, "value": value}]
-                expected = [r["row_no"] for r in rows if fits(f, dtypes, r.get)]
+                expected = [r["row_no"] for r in rows if holds(op, r[col], value, number)]
                 assert [r["row_no"] for r in app.lines(filters=f)["rows"]] == expected, f
+                case = {"all": True, "conditions": f}
+                assert app.ok("count_case", step_id=step, match=case, period="2026-11") == {"lines": len(expected), "of": 5}, f
+
+
+# ---------------------------------------------------------------- steps with conditions
+
+def where(*conditions, every=True):
+    return {"all": every, "conditions": [dict(zip(("col", "op", "value"), (*c, None))) for c in conditions]}
+
+
+def case(app, step, match, **tags):
+    return app.ok("save_case", step_id=step, match=match, tags=tags)
+
+
+@pytest.fixture
+def conditions(app):
+    return app.ok("save_step", dataset="bs", name="Big ones", kind="conditions")
+
+
+def test_cases_look_at_any_column_and_give_any_tags(app, conditions):
+    case(app, conditions, where(("c_currency", "equals", "USD"), ("c_accounted_value_sum", "at_least", "1000")), t_primary_tag="Big", t_account="Dollars")
+    case(app, conditions, where(("c_description", "matches", "FEE%"), ("c_gl_date", "less", "2026-11-10"), every=False), t_secondary_tag="Fee or early")
+    app.load("bs", gl([
+        {"Nominal": "1", "Currency": "USD", "Accounted Value SUM": 1000, "Description": "X"}, {"Nominal": "1", "Currency": "USD", "Accounted Value SUM": 999.99, "Description": "FEE A"},
+        {"Nominal": "1", "Currency": "GBP", "Accounted Value SUM": 5000, "Description": "A FEE", "Gl Date": "09-NOV-2026"},
+        {"Nominal": "1", "Currency": "USD", "Accounted Value SUM": 2000, "Description": "FEES"}]))
+    assert app.tags("bs", "t_account", "t_primary_tag", "t_secondary_tag", "tagged_by") == [
+        ("Dollars", "Big", None, "Big ones"), (None, None, "Fee or early", "Big ones"), (None, None, "Fee or early", "Big ones"),
+        ("Dollars", "Big", "Fee or early", "Big ones")]  # two cases fit the last line, each fills what is still blank
+
+
+def test_the_first_case_that_fits_wins_and_cases_can_be_moved(app, conditions):
+    first = case(app, conditions, where(("c_description", "contains", "fee")), t_primary_tag="Fee")
+    second = case(app, conditions, where(("c_description", "contains", "crew")), t_primary_tag="Crew", t_secondary_tag="Staff")
+    app.load("bs", gl([{"Nominal": "1", "Description": "CREW FEE"}]))
+    assert app.tags("bs", "t_primary_tag", "t_secondary_tag") == [("Fee", "Staff")]
+    app.ok("order_cases", step_id=conditions, ids=[second, first])
+    assert [(r["id"], r["line_no"]) for r in app.ok("get_rules", step_id=conditions)] == [(second, 1), (first, 2)]
+    shown, = app.ok("test_run", dataset="bs", period="2026-11")["lines"]
+    assert (shown["old"], shown["new"], shown["rule"]) == ("Fee", "Crew", "Big ones, case 1")
+    app.ok("rerun", dataset="bs", period="2026-11")
+    assert app.tags("bs", "t_primary_tag", "t_secondary_tag") == [("Crew", "Staff")]
+    app.ok("delete_rules", ids=[second])
+    assert [r["line_no"] for r in app.ok("get_rules", step_id=conditions)] == [1]
+    assert "changed" in app.fails("order_cases", step_id=conditions, ids=[second, first])
+
+
+def test_a_case_sees_the_tags_given_before_it(app, conditions):
+    app.rule("bs", "Starts", {"c_description": "FEE%"}, {"t_primary_tag": "Fee"})
+    case(app, conditions, where(("t_primary_tag", "equals", "fee")), t_secondary_tag="From the step before")
+    case(app, conditions, where(("t_secondary_tag", "not_blank")), t_account="From the case before")
+    app.load("bs", gl([{"Nominal": "1", "Description": "FEE"}, {"Nominal": "1", "Description": "OTHER"}]))
+    assert app.tags("bs", "t_primary_tag", "t_secondary_tag", "t_account") == [("Fee", "From the step before", "From the case before"), (None, None, None)]
+    # moved in front of Starts it finds no tag yet
+    others = [s["id"] for s in app.ok("meta")["steps"]["bs"] if s["id"] != conditions]
+    app.ok("order_steps", dataset="bs", ids=[conditions, *others])
+    app.ok("rerun", dataset="bs", period="2026-11")
+    assert app.tags("bs", "t_primary_tag", "t_secondary_tag", "t_account")[0] == ("Fee", None, None)
+
+
+def test_a_case_has_to_make_sense(app, conditions):
+    good = where(("c_currency", "equals", "USD"))
+    assert "at least one condition" in app.fails("save_case", step_id=conditions, match=where(), tags={"t_account": "A"})
+    assert "at least one tag" in app.fails("save_case", step_id=conditions, match=good, tags={"t_account": " "})
+    assert "number column" in app.fails("save_case", step_id=conditions, match=where(("c_accounted_value_sum", "greater", "lots")), tags={"t_account": "A"})
+    assert "Enter a value" in app.fails("save_case", step_id=conditions, match=where(("c_currency", "equals", " ")), tags={"t_account": "A"})
+    assert "cannot be used" in app.fails("save_case", step_id=conditions, match=where(("status", "equals", "Tagged")), tags={"t_account": "A"})
+    assert "no Excel file" in app.fails("save_rules_workbook", step_id=conditions, template=True)
+    case(app, conditions, where(("c_invoice_number", "equals", "A1")), t_account="A")
+    assert "Big ones" in app.fails("edit_column", key="c_invoice_number", name="Invoice Number", dtype="number")
+    assert "used by the auto tagging step Big ones" in app.fails("delete_column", key="c_invoice_number")
+
+
+def test_a_rerun_writes_only_the_small_tag_file(app, tmp_path):
+    app.load("flown", gl([{"Nominal": "4001", "Description": "FEE"}] * 3))
+    before = {p: p.stat().st_mtime_ns for p in (tmp_path / "data").glob("periods/*/*.parquet")}
+    for n in range(3):
+        app.by_hand([2, 3], t_tag=f"T{n}")
+    assert {p: p.stat().st_mtime_ns for p in (tmp_path / "data").glob("periods/*/*.parquet")} == before
+    assert len(list((tmp_path / "data").glob("periods/*/tags/*.parquet"))) == 1  # the one that counts
+    store.forget()  # as after starting the app again
+    assert app.tags() == ["T2", "T2", None]

@@ -221,14 +221,46 @@ export function confirm(title, text, button, work, danger = false) {
   }, button));
 }
 
+/** Let people drag the children of `list` into another order. Only what has data-id takes part; `ondrop` gets the ids. */
+export function sortable(list, ondrop, across = false) {
+  let moving = null;
+  const items = () => [...list.children].filter((el) => el.dataset.id);
+  for (const el of items()) {
+    el.draggable = true;
+    el.addEventListener("dragstart", (e) => { moving = el; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", ""); requestAnimationFrame(() => el.classList.add("moving")); });
+    el.addEventListener("dragend", () => { el.classList.remove("moving"); moving = null; });
+    el.addEventListener("dragover", (e) => {
+      if (!moving || moving === el) return;
+      e.preventDefault();
+      const box = el.getBoundingClientRect(), late = across ? e.clientX > box.x + box.width / 2 : e.clientY > box.y + box.height / 2;
+      el[late ? "after" : "before"](moving);
+    });
+  }
+  let before = "";
+  list.addEventListener("dragstart", () => { before = items().map((el) => el.dataset.id).join(); });
+  list.addEventListener("dragend", () => { const now = items().map((el) => el.dataset.id); if (now.join() !== before) ondrop(now.map(Number)); });
+}
+
 // ---------------------------------------------------------------- filters, used for lines and for reports
 
-const OPS = [["equals", "is"], ["not_equals", "is not"], ["starts_with", "starts with"], ["contains", "contains"], ["one_of", "is one of (a, b, c)"],
-  ["greater", "is more than / after"], ["less", "is less than / before"], ["blank", "is blank"], ["not_blank", "is not blank"]];
+const OPS = [["equals", "is"], ["not_equals", "is not"], ["one_of", "is one of (a, b, c)"], ["starts_with", "starts with"], ["ends_with", "ends with"], ["contains", "contains"],
+  ["not_contains", "does not contain"], ["matches", "matches, with % and *"], ["greater", "is more than / after"], ["at_least", "is at least / from"], ["less", "is less than / before"],
+  ["at_most", "is at most / up to"], ["blank", "is blank"], ["not_blank", "is not blank"]];
 const opName = Object.fromEntries(OPS);
+/** The comparisons that make sense for a type of column, in words that fit it. */
+export function opsFor(dtype) {
+  const [more, from, less, upTo] = dtype === "date" ? ["is after", "is on or after", "is before", "is on or before"] : ["is more than", "is at least", "is less than", "is at most"];
+  const sizes = [["greater", more], ["at_least", from], ["less", less], ["at_most", upTo]];
+  const blanks = [["blank", "is blank"], ["not_blank", "is not blank"]], same = [["equals", "is"], ["not_equals", "is not"], ["one_of", "is one of (a, b, c)"]];
+  const words = [["starts_with", "starts with"], ["ends_with", "ends with"], ["contains", "contains"], ["not_contains", "does not contain"], ["matches", "matches, with % and *"]];
+  return dtype === "number" || dtype === "integer" ? [...same, ...sizes, ...blanks] : dtype === "date" ? [...same.slice(0, 2), ...sizes, ...blanks] : [...same, ...words, ...blanks];
+}
 const fixed = (file) => ({ status: ["Untagged", "Part tagged", "Tagged"], tagged_by: [...meta.steps[file].map((s) => s.name), "Manual", "Suggestion", "Uploaded file"] });
 
-export const describeFilter = (file, f) => `${fieldsOf(file).find((x) => x.key === f.col)?.name || f.col} ${opName[f.op]} ${f.value ?? ""}`.trim();
+export const describeFilter = (file, f) => {
+  const field = fieldsOf(file).find((x) => x.key === f.col);
+  return `${field?.name || f.col} ${Object.fromEntries(opsFor(field?.dtype))[f.op] || opName[f.op]} ${f.value ?? ""}`.trim();
+};
 
 export function filterEditor(file, filters, onchange, fields = fieldsOf(file)) {
   const name = Object.fromEntries(fields.map((f) => [f.key, f.name]));

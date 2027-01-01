@@ -86,6 +86,33 @@ def to_date(v):
 CONVERT = {"text": to_text, "number": to_number, "integer": to_integer, "date": to_date}
 
 
+def convert(cells, dtype):
+    """A whole column of cells at once: (stored values, places of cells that do not fit). Most cells need no thought."""
+    one, known = CONVERT[dtype], {}
+
+    def remembered(v):  # dates repeat a lot, and take long to write out
+        try:
+            return known[v]
+        except KeyError:
+            known[v] = found = one(v)
+            return found
+    try:
+        if dtype == "text":
+            return [v if v is None else v.strip() or None if type(v) is str else to_text(v) for v in cells], []
+        if dtype == "number":
+            return [v if v is None or type(v) is float else one(v) for v in cells], []
+        return [v if v is None else remembered(v) for v in cells], []
+    except (ValueError, TypeError):
+        values, wrong = [], []
+        for at, v in enumerate(cells):
+            try:
+                values.append(one(v))
+            except ValueError:
+                values.append(None)
+                wrong.append(at)
+        return values, wrong
+
+
 def norm(v) -> str:
     """How rules, nominals and headers compare text: case and extra spaces never matter."""
     s = to_text(v)

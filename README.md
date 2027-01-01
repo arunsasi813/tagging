@@ -46,7 +46,7 @@ A past file has the same columns as the monthly file, plus the tag columns: TAG 
 | Page | What you do there |
 | --- | --- |
 | Upload | Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the master. |
-| Tag lines | Tag what the system left. Work line by line or in groups, accept suggestions, and search earlier tagging in a separate window. |
+| Tag lines | Tag what the system left. Work line by line or in groups, and accept suggestions. The magnifying glass opens the search window: see below. |
 | Test run | After changing a master, see what it would change in one month. It is view only. **Rerun** applies it to the whole month. |
 | Compare | See how accurate the system is, for one or more months. It never changes anything. |
 | Overview, Reports | Save the tagged file (upload columns plus the tag columns) or any report to Excel. |
@@ -83,9 +83,10 @@ A past file has the same columns as the monthly file, plus the tag columns: TAG 
 | `REFUND%UK` | start with REFUND and end with UK |
 | `REF*ND` | have any one character in place of the `*` |
 
-**Auto tagging steps.** Mapping and Starts are the first two steps on the **Auto tagging** page. You can add steps of your own, change the order, or switch a step off.
+**Auto tagging steps.** Mapping and Starts are the first two steps on the **Auto tagging** page. You can add steps of your own, switch a step off, and drag steps into another order. There are two kinds:
 
-- Each step has its own rules, and you choose which columns they compare: as a code (*is*), or as a text that can hold `%` and `*`.
+- **Conditions.** The step has one or more cases. A case has conditions on any columns, amounts, dates and earlier tags included, of which *all* or *any* have to hold, and the tags to give then. Cases are tried from top to bottom and can be dragged into another order. When more than one case fits a line, a tag given by a higher case stays, and lower ones only fill what is still blank. While you write a case, the app shows how many lines of the month it fits.
+- **Table of rules.** Every rule compares the same columns: as a code (*is*), or as a text that can hold `%` and `*`. It can be filled from Excel.
 - A step can be limited to certain lines, for example only where Nominal is 40100, or only where an earlier step gave a certain tag.
 
 **Compare.** The system tags the chosen months again from scratch, without looking at any tag they have, and the result is held against the actual tags. The result is only shown, never saved on the lines.
@@ -95,9 +96,13 @@ A past file has the same columns as the monthly file, plus the tag columns: TAG 
 - *Variance by tag*: lines and accounted value per tag, system minus actual.
 - The actual tag is the one saved on the line, whoever set it. Lines the system tagged itself and nobody changed count as the same, so finish tagging a month before you judge it. Lines without an actual tag are not counted. Capitals and extra spaces do not matter.
 
-**Groups.** Lines share a group when their descriptions are at least a certain percentage alike. The standard percentage is in **Settings > Grouping and suggestions**, and you can change it for one run on the Tag lines page. With *Ignore numbers* on, "REFUND 1234" and "REFUND 5678" count as the same.
+**The search window** finds any line by the words in its description, or in all its text columns. Look in all lines, only what is still to tag, or only what is tagged, in one month or every month. The result is a list or is grouped by how alike the descriptions are. Select lines or groups, also over several searches, and tag them from there; the main window follows. **Use** copies the tags of a line that is already tagged.
+
+**Groups.** Lines share a group when their descriptions are at least a certain percentage alike. The standard percentage is in **Settings > Grouping and suggestions**, and you can change it for one run on the Tag lines page. With *Ignore numbers* on, "REFUND 1234" and "REFUND 5678" count as the same. References like X7K2PQ, with letters and digits through each other, are left out too. Up to 60,000 different descriptions are compared with each other; beyond that the least common ones stand by themselves.
 
 **Suggestions** come from every line that is already fully tagged, in any month. The percentage is how alike the closest tagged description is, times how often lines like it got the same tags: 96% alike with 3 of 4 lines agreeing gives 72%. A match under another nominal counts for less. Each suggestion shows the line it is based on. Nothing is tagged until you accept it.
+
+With a long history the app does not compare a line with everything ever tagged. An index finds the likely matches by their words, and those are compared letter by letter. Held against comparing everything, on a made-up history of 3 million lines, it gave the same tags for more than 99% of lines.
 
 **Tags set by a person** (typed or accepted) are never changed by the steps unless you tick the box on Test run. Tags already in an uploaded file are treated the same way.
 
@@ -111,13 +116,14 @@ Everything is in the data folder you chose. **To back it up or move it, close th
 Tagging/
   tagging.db                             steps, rules, nominals, report set-ups, settings
   periods/2026-11/
-    Flown_20261201-091500-123.parquet    the lines of one upload, with their tags
+    Flown_20261201-091500-123.parquet    the lines of one upload, with the tags they got at the upload
+    tags/                                the tags as they are now, once any was changed (same row_no)
     originals/                           every column and row of each file as uploaded
   generated/                             every report, tagged file and test run you made
   in_use_by.json                         who has the folder open now
 ```
 
-The Parquet files can be opened with Power BI, Python or any other tool that reads them. Do not change them while the app is open.
+The Parquet files can be opened with Power BI, Python or any other tool that reads them. For current tags, use the file in `tags` when there is one and join it on `row_no`. Do not change the files while the app is open.
 
 Data from earlier versions is brought up to date by itself the first time you open it. Data from the first version is moved to Parquet. The old database stays in the folder as `tagging_before_parquet.db`, and the old Excel copies are put in `old Excel copies` next to each month.
 
@@ -133,10 +139,10 @@ A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api
 | `app/folder.py` | Choosing, opening and holding the data folder |
 | `windows/` | Building the `.exe`, and checking it on Windows with its data on a network share |
 | `app/defaults.py` | Columns, tag columns, steps, settings and reports a new data folder starts with |
-| `app/store.py`, `app/query.py` | The Parquet files, and SQL over them with DuckDB |
+| `app/store.py`, `app/query.py` | The Parquet files and the columns kept in memory, and SQL over them with DuckDB |
 | `app/rules.py`, `app/patterns.py`, `app/tagging.py` | Steps and rules, `%` and `*` in texts, test run, rerun and tagging by hand |
 | `app/compare.py` | The system against the actual tags |
-| `app/similar.py`, `app/search.py` | Grouping, suggestions and the search window's search |
+| `app/similar.py`, `app/search.py` | Grouping, the index suggestions come from, and the search window's search |
 | `app/uploads.py`, `app/workbook.py`, `app/values.py` | Checking and importing files, reading and writing Excel, data types |
 | `app/reports.py`, `app/generated.py` | Reports, and the history of what was generated |
 | `app/upgrade.py` | Bringing data folders from earlier versions up to date |

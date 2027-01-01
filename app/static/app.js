@@ -25,6 +25,7 @@ async function open() {
   // Each visit draws into its own element, so a slow page can never draw over the next one.
   const root = h("div", { class: "stack page" });
   window.useTags = keepTags;
+  window.linesChanged = () => { if (page === "periods") open(); };
   try {
     if (!started) {
       const s = await api("start");
@@ -32,6 +33,7 @@ async function open() {
       if (!s.ready) return setup(s);
       started = true;
       document.body.className = "app";
+      getReady();
     }
     const [module] = await Promise.all([import(`./pages/${page}.js`), loadMeta()]);
     if (mine !== visit) return;
@@ -41,6 +43,16 @@ async function open() {
     await module.render(root);
   } catch (e) {
     if (mine === visit) fill(main, errorNote(e));
+  }
+}
+
+/** Read what was tagged before in the background, so that suggestions are there by the time they are needed. */
+async function getReady() {
+  const files = ["flown", "bs"];
+  if (state.file === "bs") files.reverse();
+  for (const dataset of files) {
+    await api("prepare_suggestions", { dataset }).catch(() => null);
+    await new Promise((done) => setTimeout(done, 5000));  // the other file can wait until this one is shown
   }
 }
 

@@ -67,7 +67,8 @@ def _batch(old, new, batch, steps):
     path = store.new_path(defaults.DATASETS[dataset], period)
     store.write(db.data_dir() / path, store.build([r["row_no"] for r in rows], lines, columns, tags))
     new.execute(
-        "INSERT INTO batches VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO batches(id, dataset, period, filename, path, original_path, uploaded_at, line_count, state, changed_at, revision) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         (batch["id"], dataset, period, batch["filename"], path, batch["original_path"], batch["uploaded_at"],
          batch["line_count"], "active" if batch["active"] else "replaced", batch["changed_at"], 1))
 
@@ -86,6 +87,7 @@ def upgrade_from_2():
     """Version 3 loads the Mapping and Starts files in the layout they really have."""
     with db.transaction() as con:
         con.execute("ALTER TABLE steps ADD COLUMN role TEXT")
+        _add_columns_of_5(con)
         _use_signs(con)
         _use_rule_files(con)
         con.execute(f"PRAGMA user_version = {db.VERSION}")
@@ -94,8 +96,22 @@ def upgrade_from_2():
 def upgrade_from_3():
     """Version 4 reads % and * in rule texts, in place of a "starts with" or "contains" choice per column."""
     with db.transaction() as con:
+        _add_columns_of_5(con)
         _use_signs(con)
         con.execute(f"PRAGMA user_version = {db.VERSION}")
+
+
+def upgrade_from_4():
+    """Version 5 keeps changed tags in a file of their own, and has steps with conditions."""
+    with db.transaction() as con:
+        _add_columns_of_5(con)
+        con.execute(f"PRAGMA user_version = {db.VERSION}")
+
+
+def _add_columns_of_5(con):
+    con.execute("ALTER TABLE steps ADD COLUMN kind TEXT NOT NULL DEFAULT 'rules'")
+    con.execute("ALTER TABLE batches ADD COLUMN tags_path TEXT")
+    con.execute("ALTER TABLE batches ADD COLUMN summary TEXT")
 
 
 def _use_signs(con):
