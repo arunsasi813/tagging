@@ -36,9 +36,9 @@ def test_new_nominals_need_a_decision(app):
     assert [n["nominal"] for n in checked["nominals"]["new"]] == ["4001", "4002"]
     body = {"token": checked["token"], "dataset": "flown", "period": "2026-11", "add_nominals": ["4001"]}
     assert "4002" in app.fails("commit_upload", **body)
-    assert app.ok("get_nominals")["flown"] == []  # a refused import adds nothing
+    assert app.ok("get_nominals")["lists"]["flown"] == []  # a refused import adds nothing
     app.ok("commit_upload", **body, one_off_nominals=["4002"])
-    assert [n["nominal"] for n in app.ok("get_nominals")["flown"]] == ["4001"]
+    assert [n["nominal"] for n in app.ok("get_nominals")["lists"]["flown"]] == ["4001"]
     again = app.check("flown", gl([{"Nominal": "4001"}, {"Nominal": "4002"}]))
     assert [n["nominal"] for n in again["nominals"]["new"]] == ["4002"]
 

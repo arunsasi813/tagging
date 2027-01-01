@@ -188,11 +188,10 @@ th.actions { z-index: 3; }
 .drop b { color: var(--accent-text); font-weight: 620; }
 .drop .icon { color: var(--accent-text); }
 
-.rule-files { display: grid; grid-template-columns: minmax(220px, .8fr) repeat(2, minmax(0, 1.2fr)); gap: 16px 28px; align-items: center; }
-.rule-file { display: flex; align-items: center; gap: 14px; }
-.rule-file > .icon { color: var(--muted); }
-@media (max-width: 1180px) { .rule-files { grid-template-columns: minmax(0, 1fr); } }
-
+.start { text-align: left; max-width: 62ch; margin: 0 auto; padding-left: 22px; display: grid; gap: 8px; color: var(--muted); }
+.start b { color: var(--ink); font-weight: 620; }
+button.little[aria-pressed=true] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.past-file { border-top: 1px solid var(--line); padding-top: 16px; }
 .signs { display: flex; flex-wrap: wrap; gap: 6px 18px; color: var(--muted); }
 code { font: 12.5px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--sunk); color: var(--ink); border-radius: 5px; padding: 1px 6px; }
 

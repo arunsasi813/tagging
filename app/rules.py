@@ -292,8 +292,8 @@ def _store(con, step, incoming, replace):
 
 
 def mapped_nominals(con):
-    """The nominals in the Mapping file, which are all BS."""
-    return {norm_code(r["match"]["c_nominal"]) for s in list_steps(con, "bs") if s["role"] == "mapping"
+    """The nominals in the Mapping master, which are all BS: {as compared: as written}."""
+    return {norm_code(r["match"]["c_nominal"]): r["match"]["c_nominal"] for s in list_steps(con, "bs") if s["role"] == "mapping"
             for r in list_rules(con, s["id"]) if "c_nominal" in r["match"]}
 
 

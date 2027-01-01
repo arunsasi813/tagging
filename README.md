@@ -34,28 +34,38 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 </details>
 
+## The first time
+
+1. **Masters.** Load the Mapping and Starts files and enter the nominals, by hand or from Excel. They stay in the app and are used for every month, until you change them on this page.
+2. **Upload files > Past tagged data.** Add the months you already tagged in Excel. One file can hold many months: each line goes to the month of its GL date. Their tags are taken as they are, and nothing is tagged again. Suggestions learn from them, and Compare can measure the system against them.
+
+A past file has the same columns as the monthly file, plus the tag columns: TAG for Flown (it may also be called Primary Tag), and Account, Primary Tag, Secondary Tag, Forward Sales and MD report for BS.
+
 ## Each month
 
 | Page | What you do there |
 | --- | --- |
-| Upload files | Load the Mapping and Starts files when they change. Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the list. |
-| Tag lines | Tag what the steps left. Work line by line or in groups, accept suggestions, and search earlier tagging in a separate window. |
-| Test run | After changing rules, see what they would change in a month. It is view only. **Rerun** applies them to the whole month. |
+| Upload files | Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the master. |
+| Tag lines | Tag what the system left. Work line by line or in groups, accept suggestions, and search earlier tagging in a separate window. |
+| Test run | After changing a master, see what it would change in one month. It is view only. **Rerun** applies it to the whole month. |
+| Compare | See how accurate the system is, for one or more months. It never changes anything. |
 | Overview, Reports | Save the tagged file (upload columns plus the tag columns) or any report to Excel. |
-| History | Every report and file you generated, and every upload, kept as it was at the time. |
+| History | Every report, comparison and file you generated, and every upload, kept as it was at the time. |
 
 ## How it decides
 
 **Finding the data.** The `ReportOutput` sheet is used if its first 10 rows hold the column names. Otherwise every sheet's first 10 rows are searched and the best match is used. Capitals, spaces and underscores in headers do not matter.
 
-**Nominals.** Each nominal is on the Flown list or the BS list, never both. Nominals in the Mapping file are pointed out, since they belong to BS. A file holding the other list's nominals is refused. A new nominal can be added to the list, or let in for this upload only.
+**Nominals in a file.** Each nominal is on the Flown list or the BS list, never both. Nominals in the Mapping master are pointed out, since they belong to BS. A file holding the other list's nominals is refused. A new nominal can be added to the list, or let in for this upload only.
 
-**The two rule files.** Load them on **Upload files**. Column names are found in the first 10 rows of any sheet, and capitals do not matter.
+**The masters.** Column names are found in the first 10 rows of any sheet, and capitals do not matter.
 
 | File | Columns | Used for |
 | --- | --- | --- |
 | Mapping | Nominal, Sub, Conc, Account, Primary Tag, Secondary Tag, Forward Sales, MD report | BS only. Matches a line's Nominal and Sub Nominal. Conc is not used, so it may be left out. A blank Sub means any Sub. |
 | Starts | Applicable, Text, Primary Tag, Secondary Tag | Applicable says BS or Flown. Matches a line's description with Text, which can hold `%` and `*` (see below). For Flown only the Primary Tag is used, and it goes into the TAG column. |
+
+**Nominals** has two columns in Excel: Nominal, and Applicable (BS or Flown).
 
 - Mapping runs first. Starts then fills in only the tags that are still blank. What is left is tagged by hand.
 - If several rules fit a line, the one with the most letters wins (`%` and `*` do not count), an exact text before one with signs, then the one with the most columns filled in, then the higher one.
@@ -77,6 +87,13 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 - Each step has its own rules, and you choose which columns they compare: as a code (*is*), or as a text that can hold `%` and `*`.
 - A step can be limited to certain lines, for example only where Nominal is 40100, or only where an earlier step gave a certain tag.
+
+**Compare.** The system tags the chosen months again from scratch, without looking at any tag they have, and the result is held against the actual tags. The result is only shown, never saved on the lines.
+
+- *Accuracy*: of the tags the system gave, how many are the actual ones.
+- *Coverage*: of the actual tags, how many the system had an answer for.
+- *Variance by tag*: lines and accounted value per tag, system minus actual.
+- The actual tag is the one saved on the line, whoever set it. Lines the system tagged itself and nobody changed count as the same, so finish tagging a month before you judge it. Lines without an actual tag are not counted. Capitals and extra spaces do not matter.
 
 **Groups.** Lines share a group when their descriptions are at least a certain percentage alike. The standard percentage is in **Settings > Grouping and suggestions**, and you can change it for one run on the Tag lines page. With *Ignore numbers* on, "REFUND 1234" and "REFUND 5678" count as the same.
 
@@ -118,6 +135,7 @@ A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api
 | `app/defaults.py` | Columns, tag columns, steps, settings and reports a new data folder starts with |
 | `app/store.py`, `app/query.py` | The Parquet files, and SQL over them with DuckDB |
 | `app/rules.py`, `app/patterns.py`, `app/tagging.py` | Steps and rules, `%` and `*` in texts, test run, rerun and tagging by hand |
+| `app/compare.py` | The system against the actual tags |
 | `app/similar.py`, `app/search.py` | Grouping, suggestions and the search window's search |
 | `app/uploads.py`, `app/workbook.py`, `app/values.py` | Checking and importing files, reading and writing Excel, data types |
 | `app/reports.py`, `app/generated.py` | Reports, and the history of what was generated |

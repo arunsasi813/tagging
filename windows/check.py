@@ -118,11 +118,13 @@ class Pc:
         print(f"{self.name}: closed after {time.time() - began:.1f} s", flush=True)
 
 
-def load_rules(page, n, name):
-    page.locator(".rule-file button").nth(n).click()
+def load_master(page, tab, name):
+    page.get_by_role("button", name=tab, exact=True).click()
+    page.get_by_role("button", name="Load Excel").click()
     page.locator("dialog input[type=file]").set_input_files(SAMPLE / name)
     page.locator("dialog").get_by_role("button", name="Load file").click()
     page.locator("dialog").wait_for(state="detached")
+    page.wait_for_timeout(500)
 
 
 def nav(page, name):
@@ -147,9 +149,34 @@ def main(play):
     print("folder chosen in the window:", remembered, flush=True)
     assert Path(remembered) == SHARE and (SHARE / "tagging.db").exists()
 
+    nav(page, "Masters")
+    load_master(page, "Mapping", "Mapping.xlsx")
+    load_master(page, "Starts", "Starts.xlsx")
+    ana.shot("starts-master")
+    page.get_by_role("button", name="Nominals", exact=True).click()
+    page.get_by_label("Nominal to add").fill("40900")
+    page.locator("form").get_by_role("button", name="Flown", exact=True).click()
+    page.locator("form").get_by_role("button", name="Add", exact=True).click()
+    page.get_by_text("added to the Flown list").first.wait_for()
+    load_master(page, "Nominals", "Nominals.xlsx")
+    ana.shot("nominals-master")
+
     nav(page, "Upload files")
-    load_rules(page, 0, "Mapping.xlsx")
-    load_rules(page, 1, "Starts.xlsx")
+    page.get_by_role("button", name="Past tagged data").click()
+    for n, file in enumerate(("Flown", "BS")):
+        began = time.time()
+        page.locator(".drop input").nth(n).set_input_files(next(SAMPLE.glob(f"Past {file}*.xlsx")))
+        page.get_by_role("button", name="Add 3 months").click()
+        page.locator(".past-file .note.good").nth(n).wait_for()
+        print(f"past {file}: three months checked and added in {time.time() - began:.1f} s", flush=True)
+    ana.shot("past-data")
+    page.get_by_role("button", name="Compare with the system").first.click()
+    page.get_by_role("button", name="Compare", exact=True).click()
+    page.locator(".tile").first.wait_for()
+    print("compare:", " | ".join(" ".join(t.split()) for t in page.locator(".tile").all_inner_texts()), flush=True)
+    ana.shot("compare")
+
+    nav(page, "Upload files")
     page.get_by_label("Year").select_option("2026")
     page.get_by_label("Month").select_option("10")
     for n, file in enumerate(("Flown", "BS")):

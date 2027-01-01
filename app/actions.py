@@ -13,10 +13,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, validate_call
 
-from . import __version__, db, defaults, folder, generated, reports, rules, search, settings, similar, store, tagging, uploads
+from . import __version__, compare, db, defaults, folder, generated, reports, rules, search, settings, similar, store, tagging, uploads
 from .db import UserError
 from .generated import Sheet
 from .query import Fields, Sql, lines_of
+from .values import norm_code
 
 SHOWN_LINES = 500   # most rows a report or test run puts on screen; Excel always gets them all
 SHOWN_GROUPS = 100
@@ -152,6 +153,20 @@ def _tag_counts(sql, fields):
         "lines": sum(status.values()), "status": status, "to_tag": status["Untagged"] + status["Part tagged"],
         "auto": done_by.get(False, 0), "person": done_by.get(True, 0),
         "by": [{"name": k, "lines": by[k]} for k in sorted(by, key=lambda k: (order.get(k, 0), k))]}
+
+
+@action
+def check_past(token: str, dataset: str):
+    with db.connect() as con:
+        return uploads.check_past(con, token, dataset)
+
+
+@action
+def commit_past(token: str, dataset: str, periods: list[str], add_nominals: list[str] = [], one_off_nominals: list[str] = []):
+    with db.transaction() as con:
+        result = uploads.commit_past(con, token, dataset, periods, add_nominals, one_off_nominals)
+    uploads.staged_file(token)[0].unlink(missing_ok=True)
+    return result
 
 
 def _counts_of(con, batch):
@@ -419,6 +434,30 @@ def rerun(period: str, dataset: str, overwrite: bool = False):
         return counts | _counts_of(con, db.active_batch(con, dataset, period))
 
 
+# ---------------------------------------------------------------- comparing the system with the actual tags
+
+@action
+def prepare_compare(dataset: str, period: str):
+    with db.connect() as con:
+        compare.prepare(con, dataset, period)
+
+
+@action
+def compare_months(dataset: str, periods: list[str]):
+    with db.connect() as con:
+        result = compare.compare(con, dataset, periods)
+    return result | {"pairs": result["pairs"][:SHOWN_LINES], "pair_count": len(result["pairs"])}
+
+
+@action
+def save_compare(dataset: str, periods: list[str]):
+    with db.connect() as con:
+        sheet = compare.sheet(con, dataset, periods)
+    first, last = min(periods), max(periods)
+    name = f"{defaults.DATASETS[dataset]} {first if first == last else f'{first} to {last}'} system against actual"
+    return _generated("compare", name, dataset, first, last, sheet)
+
+
 # ---------------------------------------------------------------- auto tagging steps and their rules
 
 class StepColumn(BaseModel):
@@ -553,7 +592,8 @@ def view_kept(kept_id: int):
         row, sheet = generated.open_kept(con, kept_id)
     return {
         "name": row["name"], "dataset": row["dataset"], "headers": sheet.headers, "types": sheet.types, "decimals": sheet.decimals,
-        "rows": [list(r) for r in sheet.rows[:SHOWN_LINES]], "row_count": len(sheet.rows), "total": sheet.total}
+        "rows": [list(r) for r in sheet.rows[:SHOWN_LINES]], "row_count": len(sheet.rows), "total": sheet.total,
+        "also": [{"title": a.title, "headers": a.headers, "types": a.types, "rows": a.rows} for a in sheet.also]}
 
 
 @action
@@ -570,7 +610,28 @@ def save_kept(kept_id: int):
 @action
 def get_nominals():
     with db.connect() as con:
-        return settings.nominal_lists(con)
+        lists = settings.nominal_lists(con)
+        listed = {norm_code(n["nominal"]) for found in lists.values() for n in found}
+        mapped = rules.mapped_nominals(con)
+        return {"lists": lists, "only_in_mapping": sorted(mapped[key] for key in mapped.keys() - listed)}
+
+
+@action
+def save_nominals_workbook(template: bool):
+    def write(path):
+        with db.connect() as con:
+            settings.write_nominals(con, path, not template)
+    return SaveAs("Nominals template.xlsx" if template else "Nominals.xlsx", write)
+
+
+@action
+def upload_nominals(token: str, replace: bool):
+    path, _ = uploads.staged_file(token)
+    try:
+        with db.transaction() as con:
+            return settings.import_nominals(con, path, replace)
+    finally:
+        path.unlink(missing_ok=True)
 
 
 @action

@@ -1,33 +1,12 @@
 import { api, applyTheme, busy, choice, confirm, count, fileName, fill, h, head, iconButton, loadMeta, meta, select, state, table, tagsOf, toast } from "../ui.js";
 
-const TABS = [["nominals", "Nominals"], ["columns", "File columns"], ["tags", "Tag columns"], ["similar", "Grouping and suggestions"], ["folder", "Data folder"], ["look", "Appearance"], ["about", "About"]];
-let tab = "nominals";
+const TABS = [["columns", "File columns"], ["tags", "Tag columns"], ["similar", "Grouping and suggestions"], ["folder", "Data folder"], ["look", "Appearance"], ["about", "About"]];
+let tab = "columns";
 
 export async function render(root) {
   const body = h("div", { class: "stack" });
   fill(root, head("Settings"), h("div", {}, choice("Section", TABS, tab, (t) => { tab = t; render(root); })), body);
-  await { nominals, columns, tags, similar, folder, look, about }[tab](body);
-}
-
-async function nominals(body) {
-  const lists = await api("get_nominals");
-  const reload = () => nominals(body);
-  fill(body, h("p", { class: "muted" }, "Which nominals belong to which file. A nominal can be on one list only, and a file with the other list's nominals is refused."),
-    h("div", { class: "two" }, Object.entries(meta.datasets).map(([file, name]) => {
-      const box = h("textarea", { "aria-label": `Nominals to add to ${name}`, placeholder: "Type or paste nominals, one per line" }), picked = new Set(), all = lists[file];
-      const remove = h("button", { class: "danger", disabled: true, onclick: () => confirm(`Remove ${picked.size} from the ${name} list?`, "Saved lines are not changed. The app will ask about these nominals the next time they are in a file.", "Remove nominals",
-        async () => { await api("remove_nominals", { nominals: [...picked] }); reload(); }, true) }, "Remove ticked");
-      return h("section", { class: "panel stack", "data-file": file },
-        h("div", { class: "row spread" }, h("div", { class: "row" }, fileName(file), `${count(all.length)} ${all.length === 1 ? "nominal" : "nominals"}`), remove),
-        table([
-          { name: "", cell: (n) => h("input", { type: "checkbox", "aria-label": `Tick ${n.nominal}`, onchange: (e) => { e.target.checked ? picked.add(n.nominal) : picked.delete(n.nominal); remove.disabled = !picked.size; } }) },
-          { name: "Nominal", cell: (n) => n.nominal }, { name: "Added", cell: (n) => n.added_at.slice(0, 10) },
-        ], all, { cls: "short", empty: "Empty. You will be asked about each new nominal when you upload, or you can paste them below." }),
-        box, h("div", {}, h("button", { class: "primary", onclick: (e) => busy(e.currentTarget, "Adding…", async () => {
-          const added = await api("add_nominals", { dataset: file, nominals: box.value.split(/[\n,;\t]+/) });
-          toast(`${count(added)} added to the ${name} list.`); reload();
-        }) }, `Add to ${name}`)));
-    })));
+  await { columns, tags, similar, folder, look, about }[tab](body);
 }
 
 async function columns(body) {

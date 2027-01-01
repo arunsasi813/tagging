@@ -2,8 +2,8 @@ import { api, applyTheme, busy, errorNote, fill, h, icon, loadMeta, meta, picked
 
 const PAGES = [
   ["periods", "Overview", "home"], ["upload", "Upload files", "upload"], ["lines", "Tag lines", "tag"], ["testrun", "Test run", "test"], null,
-  ["reports", "Reports", "report"], ["history", "History", "history"], null,
-  ["rules", "Auto tagging", "steps"], ["settings", "Settings", "settings"],
+  ["compare", "Compare", "compare"], ["reports", "Reports", "report"], ["history", "History", "history"], null,
+  ["masters", "Masters", "masters"], ["rules", "Auto tagging", "steps"], ["settings", "Settings", "settings"],
 ];
 const nav = document.getElementById("nav"), main = document.getElementById("main");
 let visit = 0, started = false;
@@ -11,14 +11,15 @@ let visit = 0, started = false;
 function drawNav(page) {
   const dark = getComputedStyle(document.documentElement).colorScheme === "dark" || (!state.theme || state.theme === "system") && matchMedia("(prefers-color-scheme: dark)").matches;
   fill(nav, h("div", { class: "brand" }, h("i", {}), h("span", {}, "Month-end tagging")),
-    PAGES.map((p) => p ? h("a", { href: `#/${p[0]}`, title: p[1], "aria-current": p[0] === page ? "page" : null }, icon(p[2]), h("span", {}, p[1])) : h("div", { class: "gap" })),
+    PAGES.map((p) => p ? h("a", { href: `#/${p[0]}`, title: p[1], "aria-current": p[0] === (page === "past" ? "upload" : page) ? "page" : null }, icon(p[2]), h("span", {}, p[1])) : h("div", { class: "gap" })),
     h("div", { class: "rest" }),
     h("button", { class: "theme", title: dark ? "Light mode" : "Dark mode", onclick: () => { state.theme = dark ? "light" : "dark"; applyTheme(); drawNav(page); } },
       icon(dark ? "sun" : "moon"), h("span", {}, dark ? "Light mode" : "Dark mode")));
 }
 
 async function open() {
-  const page = PAGES.find((p) => p && location.hash === `#/${p[0]}`)?.[0] || "periods";
+  // Past data is a tab of Upload files with a page of its own.
+  const page = location.hash === "#/past" ? "past" : PAGES.find((p) => p && location.hash === `#/${p[0]}`)?.[0] || "periods";
   const mine = ++visit;
   // Each visit draws into its own element, so a slow page can never draw over the next one.
   const root = h("div", { class: "stack page" });

@@ -12,7 +12,7 @@ import pyarrow as pa
 
 from . import db, rules, settings, store, tagging
 from .db import UserError, source_key
-from .defaults import DATASETS, GL_DATE, NOMINAL, VALUE
+from .defaults import DATASETS, GL_DATE, NOMINAL, STARTS_FLOWN_TAG, VALUE
 from .values import CONVERT, norm_code, norm_header, to_date, to_text
 from .workbook import Writer, read_table
 
@@ -45,49 +45,51 @@ def staged_file(token):
 @dataclass
 class Parsed:
     table: object
-    columns: list   # keys of the upload columns, in order
+    row_nos: list   # the row in the sheet of each line
+    lines: dict     # column key -> its values, one per line; also the tag columns the file has
     tags: list      # keys of tag columns that the file already has
-    rows: list      # (row number, {key: value})
     bad: list       # cells that do not fit their column's data type
 
 
 def parse(con, path, dataset):
     columns, tags = db.upload_columns(con), db.tag_columns(con, db.check_dataset(dataset))
     names = {norm_header(c["name"]): c["key"] for c in columns} | {norm_header(t["name"]): t["key"] for t in tags}
+    if dataset == "flown":
+        names.setdefault(norm_header("Primary Tag"), STARTS_FLOWN_TAG[1])  # what Flown's TAG is called in the Starts file
     table = read_table(path, names, min_matches=5)
     types = {c["key"]: c["dtype"] for c in columns} | {t["key"]: "text" for t in tags}
-    readers = [(key, pos, CONVERT[types[key]]) for key, pos in table.index.items()]
-    bad, rows = defaultdict(list), []
-    for row_no, cells in table.rows:
-        line = {}
-        for key, pos, convert in readers:
+    row_nos = [row_no for row_no, _ in table.rows]
+    lines, bad = {c["key"]: [None] * len(row_nos) for c in columns}, []
+    for key, pos in table.index.items():
+        convert, values, wrong = CONVERT[types[key]], [], []
+        for row_no, cells in table.rows:
             try:
-                line[key] = convert(cells[pos])
+                values.append(convert(cells[pos]))
             except ValueError:
-                line[key] = None
-                bad[key].append({"row": row_no, "value": to_text(cells[pos])})
-        rows.append((row_no, line))
-    names_by_key = {c["key"]: c["name"] for c in columns}
-    return Parsed(
-        table, [c["key"] for c in columns], [t["key"] for t in tags if t["key"] in table.index], rows,
-        [{"column": names_by_key[k], "dtype": types[k], "count": len(v), "examples": v[:EXAMPLES]} for k, v in bad.items()])
+                values.append(None)
+                wrong.append({"row": row_no, "value": to_text(cells[pos])})
+        lines[key] = values
+        if wrong:
+            name = next(c["name"] for c in columns if c["key"] == key)
+            bad.append({"column": name, "dtype": types[key], "count": len(wrong), "examples": wrong[:EXAMPLES]})
+    return Parsed(table, row_nos, lines, [t["key"] for t in tags if t["key"] in table.index], bad)
 
 
-def _sort_nominals(con, dataset, rows):
-    lists = {r["nominal"].casefold(): r["dataset"] for r in con.execute("SELECT * FROM nominals")}
+def _sort_nominals(con, dataset, lines):
+    lists = {norm_code(r["nominal"]): r["dataset"] for r in con.execute("SELECT * FROM nominals")}
     found, blank = {}, []
-    for row_no, line in rows:
-        nominal = to_text(line.get(NOMINAL))
+    for at, (nominal, value, description) in enumerate(zip(lines[NOMINAL], lines[VALUE], lines["c_description"])):
+        nominal = to_text(nominal)
         if nominal is None:
-            blank.append((row_no, line))
+            blank.append(at)
             continue
-        entry = found.setdefault(nominal.casefold(), {"nominal": nominal, "lines": 0, "value": 0.0, "description": line.get("c_description")})
+        entry = found.setdefault(nominal.casefold(), {"nominal": nominal, "lines": 0, "value": 0.0, "description": description})
         entry["lines"] += 1
-        entry["value"] += line.get(VALUE) or 0
+        entry["value"] += value or 0
     mapped = rules.mapped_nominals(con)
     result = {"listed": 0, "new": [], "other_list": []}
     for key in sorted(found):
-        where = lists.get(key)
+        where = lists.get(norm_code(key))
         if where == dataset:
             result["listed"] += 1
         else:
@@ -103,13 +105,14 @@ def check(con, token, dataset):
 def _examine(con, token, dataset):
     path, filename = staged_file(token)
     parsed = parse(con, path, dataset)
+    lines, values = parsed.lines, parsed.lines[VALUE]
     other = DATASETS["bs" if dataset == "flown" else "flown"]
     columns = db.upload_columns(con)
     missing = [c for c in columns if c["key"] not in parsed.table.index]
-    nominals, blank = _sort_nominals(con, dataset, parsed.rows)
-    months = Counter(line[GL_DATE][:7] for _, line in parsed.rows if line.get(GL_DATE))
+    nominals, blank = _sort_nominals(con, dataset, lines)
+    months = Counter(d[:7] for d in lines[GL_DATE] if d)
     blockers = []
-    if not parsed.rows:
+    if not parsed.row_nos:
         blockers.append("There are no lines under the header row.")
     required = [c["name"] for c in missing if c["required"]]
     if required:
@@ -125,24 +128,50 @@ def _examine(con, token, dataset):
     return {
         "token": token, "filename": filename, "dataset": dataset,
         "sheet": parsed.table.sheet, "header_row": parsed.table.header_row,
-        "line_count": len(parsed.rows), "value": sum(line.get(VALUE) or 0 for _, line in parsed.rows),
+        "line_count": len(parsed.row_nos), "value": sum(v or 0 for v in values),
         "months": [{"period": p, "lines": n} for p, n in months.most_common(6)],
         "missing": [c["name"] for c in missing if not c["required"]],
         "extra": parsed.table.extra, "duplicates": parsed.table.duplicates,
         "tags_in_file": [t["name"] for t in db.tag_columns(con, dataset) if t["key"] in parsed.tags],
         "nominals": nominals,
         "blank_nominal": {
-            "lines": len(blank), "value": sum(line.get(VALUE) or 0 for _, line in blank),
-            "rows": [row_no for row_no, _ in blank[:EXAMPLES]]},
+            "lines": len(blank), "value": sum(values[at] or 0 for at in blank),
+            "rows": [parsed.row_nos[at] for at in blank[:EXAMPLES]]},
         "blockers": blockers,
     }, parsed
 
 
-def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_blank_nominal, replace):
-    """Import a checked file, run the auto tagging steps, and make it the period's live data."""
-    db.check_period(period)
-    _, filename = staged_file(token)
+def check_past(con, token, dataset):
+    """A file of months that are already tagged: the same checks, and what it holds for each month."""
+    return _examine_past(con, token, dataset)[0]
+
+
+def _examine_past(con, token, dataset):
     checked, parsed = _examine(con, token, dataset)
+    lines = parsed.lines
+    if not parsed.tags:
+        names = ", ".join(t["name"] for t in db.tag_columns(con, dataset))
+        checked["blockers"].append(f"The file has no tags: none of its columns is called {names}.")
+    undated = [parsed.row_nos[at] for at, d in enumerate(lines[GL_DATE]) if d is None and to_text(lines[NOMINAL][at]) is not None]
+    if undated and GL_DATE in parsed.table.index:
+        checked["blockers"].append(f"{db.plural(len(undated), 'line')} cannot be put in a month, because the GL date is blank (row "
+                                   + ", ".join(map(str, undated[:EXAMPLES])) + ").")
+    months = {}
+    tagged = [any(row) for row in zip(*(lines[t] for t in parsed.tags))] if parsed.tags else [False] * len(parsed.row_nos)
+    for d, value, has_tag, nominal in zip(lines[GL_DATE], lines[VALUE], tagged, lines[NOMINAL]):
+        if d and to_text(nominal) is not None:
+            m = months.setdefault(d[:7], {"period": d[:7], "lines": 0, "value": 0.0, "tagged": 0})
+            m["lines"] += 1
+            m["value"] += value or 0
+            m["tagged"] += has_tag
+    here = {b["period"]: b for b in db.active_batches(con, dataset)}
+    checked["in_months"] = [
+        months[p] | {"existing": {"lines": here[p]["line_count"], "filename": here[p]["filename"]} if p in here else None} for p in sorted(months)]
+    return checked, parsed
+
+
+def _settle_nominals(con, dataset, checked, add_nominals, one_off_nominals):
+    """Every new nominal needs a decision. The ones to add go on the list."""
     if checked["blockers"]:
         raise UserError("This file cannot be imported yet.", checked["blockers"])
     decided = {n.casefold() for n in [*add_nominals, *one_off_nominals]}
@@ -154,33 +183,77 @@ def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_bla
     if add_nominals:
         settings.add_nominals(con, dataset, add_nominals)
 
-    old = con.execute("SELECT * FROM batches WHERE dataset = ? AND period = ? AND state = 'active'", (dataset, period)).fetchone()
+
+def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_blank_nominal, replace):
+    """Import a checked file, run the auto tagging steps, and make it the period's live data."""
+    db.check_period(period)
+    _, filename = staged_file(token)
+    checked, parsed = _examine(con, token, dataset)
+    _settle_nominals(con, dataset, checked, add_nominals, one_off_nominals)
+    old = _active(con, dataset, period)
     if old and not replace:
         raise UserError(f"{DATASETS[dataset]} for {period} is already uploaded. Confirm that you want to replace it.")
-    rows = [(n, line) for n, line in parsed.rows if not (skip_blank_nominal and to_text(line.get(NOMINAL)) is None)]
-    if not rows:
+    chosen = [at for at, n in enumerate(parsed.lines[NOMINAL]) if not (skip_blank_nominal and to_text(n) is None)]
+    if not chosen:
         raise UserError("There are no lines to import.")
-
+    lines, row_nos = _pick(con, dataset, parsed, chosen)
     columns, tag_keys = db.upload_columns(con), [t["key"] for t in db.tag_columns(con, dataset)]
-    lines = {c["key"]: [line.get(c["key"]) for _, line in rows] for c in columns}
-    for t in tag_keys:
-        lines[t] = [line.get(t) for _, line in rows]
-        lines[source_key(t)] = [None if v is None else "file" for v in lines[t]]
     carried, lost = _carry_over(old, columns, tag_keys, lines) if old else (0, 0)
-    table, _ = tagging.run_steps(con, dataset, store.build([n for n, _ in rows], lines, columns, tag_keys))
-
-    # The files go in first, under names nothing points to yet. The database then switches over in one go.
-    path = store.new_path(DATASETS[dataset], period)
+    table, _ = tagging.run_steps(con, dataset, store.build(row_nos, lines, columns, tag_keys))
     original = store.new_path(DATASETS[dataset], period, "originals/")
     store.write(db.data_dir() / original, _as_uploaded(parsed.table, filename))
+    _go_live(con, dataset, period, filename, original, table, old)
+    db.log(con, f"{'Replaced' if old else 'Uploaded'} {DATASETS[dataset]} for {period}: {filename}, {len(chosen):,} lines")
+    return {"carried": carried, "not_carried": lost, "left_out": len(parsed.row_nos) - len(chosen)}
+
+
+def commit_past(con, token, dataset, periods, add_nominals, one_off_nominals):
+    """Import months that are already tagged. Their tags are taken as they are, and no step runs on them."""
+    _, filename = staged_file(token)
+    checked, parsed = _examine_past(con, token, dataset)
+    _settle_nominals(con, dataset, checked, add_nominals, one_off_nominals)
+    at_month = defaultdict(list)
+    for at, (d, nominal) in enumerate(zip(parsed.lines[GL_DATE], parsed.lines[NOMINAL])):
+        if d and to_text(nominal) is not None:
+            at_month[d[:7]].append(at)
+    periods = sorted(set(periods) & set(at_month))
+    if not periods:
+        raise UserError("Choose at least one month to add.")
+    columns, tag_keys = db.upload_columns(con), [t["key"] for t in db.tag_columns(con, dataset)]
+    original = f"originals/{DATASETS[dataset]}_{db.stamp()}.parquet"  # one file, shared by all its months
+    store.write(db.data_dir() / original, _as_uploaded(parsed.table, filename))
+    for period in periods:
+        lines, row_nos = _pick(con, dataset, parsed, at_month[period])
+        _go_live(con, dataset, period, filename, original, store.build(row_nos, lines, columns, tag_keys), _active(con, dataset, period))
+    total = sum(len(at_month[p]) for p in periods)
+    span = periods[0] if len(periods) == 1 else f"{periods[0]} to {periods[-1]}"
+    db.log(con, f"Added past {DATASETS[dataset]} data for {span}: {filename}, {total:,} lines")
+    return {"months": len(periods), "lines": total}
+
+
+def _active(con, dataset, period):
+    return con.execute("SELECT * FROM batches WHERE dataset = ? AND period = ? AND state = 'active'", (dataset, period)).fetchone()
+
+
+def _pick(con, dataset, parsed, chosen):
+    """The chosen lines of a file, with the tags it has marked as coming from the file."""
+    everything = len(chosen) == len(parsed.row_nos)
+    lines = {key: list(values) if everything else [values[at] for at in chosen] for key, values in parsed.lines.items()}
+    for t in db.tag_columns(con, dataset):
+        values = lines.setdefault(t["key"], [None] * len(chosen))
+        lines[source_key(t["key"])] = [None if v is None else "file" for v in values]
+    return lines, [parsed.row_nos[at] for at in chosen]
+
+
+def _go_live(con, dataset, period, filename, original, table, old):
+    """Make a table a month's live data. The file goes in first, under a name nothing points to yet."""
+    path = store.new_path(DATASETS[dataset], period)
     store.write(db.data_dir() / path, table)
     if old:
         con.execute("UPDATE batches SET state = 'replaced' WHERE id = ?", (old["id"],))
     con.execute(
         "INSERT INTO batches(dataset, period, filename, path, original_path, uploaded_at, line_count, changed_at) VALUES(?,?,?,?,?,?,?,?)",
-        (dataset, period, filename, path, original, db.now(), len(rows), db.now()))
-    db.log(con, f"{'Replaced' if old else 'Uploaded'} {DATASETS[dataset]} for {period}: {filename}, {len(rows):,} lines")
-    return {"carried": carried, "not_carried": lost, "left_out": len(parsed.rows) - len(rows)}
+        (dataset, period, filename, path, original, db.now(), table.num_rows, db.now()))
 
 
 def _carry_over(old, columns, tag_keys, lines):

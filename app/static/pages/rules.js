@@ -2,7 +2,7 @@ import { api, busy, confirm, count, describeFilter, dialog, errorNote, fieldsOf,
 
 const SHOWN = 500;
 const SIGNS = [["REFUND", "exactly this"], ["REFUND%", "starts with"], ["%REFUND", "ends with"], ["%REFUND%", "anywhere"], ["REFUND%UK", "starts and ends with"], ["REF*ND", "* is one character"]];
-const signs = () => h("div", { class: "signs small" }, SIGNS.map(([text, meaning]) => h("span", {}, h("code", {}, text), ` ${meaning}`)));
+export const signs = () => h("div", { class: "signs small" }, SIGNS.map(([text, meaning]) => h("span", {}, h("code", {}, text), ` ${meaning}`)));
 /** A line's text as a rule: words with numbers in them change every time, so they become %. */
 const asRule = (text) => { const made = (text || "").trim().split(/\s+/).map((w) => (/\d/.test(w) ? "%" : w)).join(" ").replace(/%( %)+/g, "%"); return made === "%" ? text : made; };
 /** The Mapping and Starts steps are filled from a file of that name. */
@@ -35,6 +35,14 @@ export async function render(root) {
 }
 
 async function showStep(view, file, step, redraw) {
+  const title = h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", {}, step.name), !step.on && h("span", { class: "chip plain" }, "Switched off")),
+    h("button", { onclick: () => stepDialog(file, step, redraw) }, icon("settings", 16), "Step settings"));
+  const limits = step.scope.length > 0 && h("div", { class: "chips" }, h("span", { class: "muted" }, "Only for lines where"), step.scope.map((f) => h("span", { class: "chip plain" }, describeFilter(file, f))));
+  if (step.role) {
+    return fill(view, title, limits, h("section", { class: "panel stack" },
+      h("p", {}, `This step uses the ${FILES[step.role]} master: ${count(step.rules)} ${step.rules === 1 ? "rule" : "rules"} for ${meta.datasets[file]}.`),
+      h("div", {}, h("button", { class: "primary", onclick: () => { state.master = step.role; location.hash = "#/masters"; } }, icon("masters", 16), `Open the ${FILES[step.role]} master`))));
+  }
   const [rules, suggestions] = await Promise.all([api("get_rules", { step_id: step.id }), api("tags_in_use", { dataset: file })]);
   const list = h("div", { class: "stack" });
   const edit = (rule) => ruleDialog({ file, step, rule, match: rule?.match || {}, tags: rule?.tags || {}, suggestions, onsaved: () => { toast("Rule saved."); redraw(); } });
@@ -50,19 +58,13 @@ async function showStep(view, file, step, redraw) {
       { name: "", actions: true, cell: (r) => h("div", { class: "row-actions" }, iconButton("edit", `Edit line ${r.line_no}`, () => edit(r), "quiet little square"),
         iconButton("trash", `Delete line ${r.line_no}`, () => confirm(`Delete line ${r.line_no}?`, "Months already tagged keep their tags until you rerun them.", "Delete line",
           async () => { await api("delete_rules", { ids: [r.id] }); redraw(); }, true), "quiet little square danger")) },
-    ], found.slice(0, SHOWN), { empty: rules.length ? "No rules match your search." : step.role ? `No rules yet. Load your ${FILES[step.role]} file, or add them one by one.` : "No rules in this step yet. Add them one by one, or save the template, fill it in and load it." }),
+    ], found.slice(0, SHOWN), { empty: rules.length ? "No rules match your search." : "No rules in this step yet. Add them one by one, or save the template, fill it in and load it." }),
     found.length > SHOWN && h("p", { class: "muted" }, `Showing the first ${SHOWN} of ${count(found.length)}. Search to find the others.`));
   }
   draw();
-  fill(view,
-    h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", {}, step.name), !step.on && h("span", { class: "chip plain" }, "Switched off")),
-      h("button", { onclick: () => stepDialog(file, step, redraw) }, icon("settings", 16), "Step settings")),
-    step.role && h("p", { class: "muted" }, step.role === "starts"
-      ? "Filled from the Starts file (Applicable, Text, Primary Tag, Secondary Tag). That one file holds the rules for both BS and Flown; for Flown, the Primary Tag goes into TAG."
-      : "Filled from the Mapping file (Nominal, Sub, Account, Primary Tag, Secondary Tag, Forward Sales, MD report). It is for BS only."),
-    step.scope.length > 0 && h("div", { class: "chips" }, h("span", { class: "muted" }, "Only for lines where"), step.scope.map((f) => h("span", { class: "chip plain" }, describeFilter(file, f)))),
+  fill(view, title, limits,
     h("div", { class: "row" }, h("div", { class: "searchbox grow" }, icon("search", 16), search), h("button", { class: "primary", onclick: () => edit(null) }, icon("plus", 16), "Add rule"),
-      h("button", { onclick: () => ruleFileDialog(step, redraw) }, icon("sheet", 16), step.role ? `Load ${FILES[step.role]} file` : "Load Excel"),
+      h("button", { onclick: () => ruleFileDialog(step, redraw) }, icon("sheet", 16), "Load Excel"),
       saveButton("Save template", "save_rules_workbook", { step_id: step.id, template: true }),
       rules.length > 0 && saveButton("Save rules to Excel", "save_rules_workbook", { step_id: step.id, template: false })),
     step.columns.some((c) => c.op === "pattern") && signs(),

@@ -1,7 +1,7 @@
 """Make-believe files for trying the app out: python scripts/make_sample.py [lines] [YYYY-MM]
 
-Writes a BS and a Flown GL extract, a Mapping file and a Starts file to the sample folder,
-in the same layouts as the real ones.
+Writes to the sample folder, in the same layouts as the real files: a BS and a Flown GL extract, the
+Mapping, Starts and Nominals masters, and the three months before, already tagged, as past data.
 """
 import random
 import sys
@@ -47,6 +47,30 @@ STARTS = [
     ("Flown", "PAX REVENUE%", "Passenger", ""), ("Flown", "%BAGGAGE%", "Ancillary", ""), ("Flown", "CARGO%", "Cargo", ""),
     ("Flown", "%SURCHARGE Y* %", "Surcharges", ""),
 ]
+# What people really gave each line in the past months, by the start of its description. Mostly what the rules
+# say, with a few differences for Compare to find.
+PAST_FLOWN = {
+    "PAX": "Passenger", "EXCESS": "Ancillary", "CARGO": "Cargo", "FUEL": "Surcharges", "CARRIER": "Carrier charges",
+    "MANUAL": "Adjustments", "INTERLINE": "Interline", "NO SHOW": "Fees"}
+PAST_BS = {  # Account, Primary Tag, Secondary Tag, Forward Sales, MD report
+    "UNFLOWN": ("Forward sales", "Unflown", "Tickets", "Yes", "Creditors"), "REFUND": ("Forward sales", "Refunds", "Tickets", "Yes", "Creditors"),
+    "TAXES PAYABLE GB": ("Taxes payable", "Taxes", "UK", "No", "Other creditors"), "TAXES PAYABLE US": ("Taxes payable", "Taxes", "US", "No", "Other creditors"),
+    "BSP": ("Agents receivable", "BSP", "UK", "No", "Debtors"), "ARC": ("Agents receivable", "ARC", "US", "No", "Other debtors"),
+    "CARD RECEIVABLE AMEX": ("Cards receivable", "Cards", "Amex", "No", "Debtors"), "CARD RECEIVABLE VISA": ("Cards receivable", "Cards", "Visa", "No", "Debtors"),
+    "SUSPENSE": ("Suspense", "Suspense", "Open", "No", "Other creditors"), "UNIDENTIFIED": ("Suspense", "Unidentified", "Bank", "No", "Other creditors")}
+BS_TAGS = ["Account", "Primary Tag", "Secondary Tag", "Forward Sales", "MD report"]
+
+
+def tagged(rows, given, names):
+    """The same lines with the tags people gave them."""
+    for row in rows:
+        tags = next(t for start, t in given.items() if row["Description"].startswith(start))
+        yield row | dict(zip(names, [tags] if isinstance(tags, str) else tags))
+
+
+def months_before(month, n):
+    year, mon = map(int, month.split("-"))
+    return [f"{(year * 12 + mon - 1 - back) // 12}-{(year * 12 + mon - 1 - back) % 12 + 1:02}" for back in range(n, 0, -1)]
 
 
 def lines(kinds, count, month, seed):
@@ -69,15 +93,16 @@ def lines(kinds, count, month, seed):
             day, "Actual", 90000 + rnd.randrange(60)]))
 
 
-def write_gl(path, rows):
+def write_gl(path, rows, tags=()):
     book = xlsxwriter.Workbook(str(path), {"constant_memory": True})
     page = book.add_worksheet("ReportOutput")
     date, moment = book.add_format({"num_format": "dd-mmm-yyyy"}), book.add_format({"num_format": "dd-mmm-yyyy hh:mm:ss"})
     page.write(0, 0, "GL INQUIRY DL FOR NOMINAL REVIEW")
-    for c, h in enumerate(HEADERS):
+    headers = [*HEADERS, *tags]
+    for c, h in enumerate(headers):
         page.write(1, c, h)
     for r, row in enumerate(rows, 2):
-        for c, h in enumerate(HEADERS):
+        for c, h in enumerate(headers):
             v = row[h]
             if isinstance(v, datetime):
                 page.write_datetime(r, c, v, date if h in DATES else moment)
@@ -107,4 +132,10 @@ if __name__ == "__main__":
     write_rules(out / "Mapping.xlsx", ["Nominal", "Sub", "Conc", "Account", "Primary Tag", "Secondary Tag", "Forward Sales", "MD report"],
                 [(nominal, sub, f"{nominal}{int(sub):05}", *tags) for nominal, sub, *tags in MAPPING])
     write_rules(out / "Starts.xlsx", ["Applicable", "Text", "Primary Tag", "Secondary Tag"], STARTS)
+    write_rules(out / "Nominals.xlsx", ["Nominal", "Applicable"],
+                sorted({(k[0], "Flown") for k in FLOWN} | {(k[0], "BS") for k in BS}))
+    before = months_before(month, 3)
+    for name, kinds, given, tags, seed in (("Flown", FLOWN, PAST_FLOWN, ["TAG"], 1), ("BS", BS, PAST_BS, BS_TAGS, 2)):
+        past = (row for m in before for row in tagged(lines(kinds, count // 2, m, seed), given, tags))
+        write_gl(out / f"Past {name} tagged {before[0]} to {before[-1]}.xlsx", past, tags)
     print(f"Wrote sample files to {out}")

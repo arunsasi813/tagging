@@ -5,7 +5,8 @@ from collections import Counter
 from . import db, store
 from .db import UserError, column_key
 from .defaults import CORE_COLUMNS, DATASETS, DTYPES, OPTIONS
-from .values import CONVERT, norm_header, to_text
+from .values import CONVERT, norm_code, norm_header, to_text
+from .workbook import Writer, read_table
 
 
 def nominal_lists(con):
@@ -17,10 +18,10 @@ def nominal_lists(con):
 
 def add_nominals(con, dataset, nominals):
     db.check_dataset(dataset)
-    wanted = {n.casefold(): n for n in map(to_text, nominals) if n}
+    wanted = {norm_code(n): n for n in map(to_text, nominals) if n}
     if not wanted:
         raise UserError("Enter at least one nominal.")
-    current = {r["nominal"].casefold(): r["dataset"] for r in con.execute("SELECT * FROM nominals")}
+    current = {norm_code(r["nominal"]): r["dataset"] for r in con.execute("SELECT * FROM nominals")}
     clash = [n for k, n in wanted.items() if current.get(k, dataset) != dataset]
     if clash:
         other = DATASETS["bs" if dataset == "flown" else "flown"]
@@ -30,6 +31,51 @@ def add_nominals(con, dataset, nominals):
     if new:
         db.log(con, f"Added {db.plural(len(new), 'nominal')} to the {DATASETS[dataset]} list: {', '.join(sorted(new)[:10])}{'…' if len(new) > 10 else ''}")
     return len(new)
+
+
+def write_nominals(con, path, with_nominals):
+    """The nominal list as an Excel file, which can be changed and loaded again."""
+    rows = [[n["nominal"], DATASETS[d]] for d, found in nominal_lists(con).items() for n in found] if with_nominals else []
+    book = Writer(path)
+    book.table("Nominals", ["Nominal", "Applicable"], ["text", "text"], rows)
+    book.notes("How to fill in", ["Nominals", "One nominal per row. Keep the header row as it is.",
+                                  "Applicable: BS or Flown. A nominal can be on one list only."])
+    book.close()
+
+
+def import_nominals(con, path, replace):
+    """Load a nominal list. Nothing is changed if any row has a problem."""
+    table = read_table(path, {"nominal": "nominal", "nominals": "nominal", "applicable": "applicable", "file": "applicable"}, min_matches=2)
+    wanted, problems = {}, []
+    current = {} if replace else {norm_code(r["nominal"]): r["dataset"] for r in con.execute("SELECT * FROM nominals")}
+    for row_no, cells in table.rows:
+        nominal, where = (to_text(cells[table.index[k]]) for k in ("nominal", "applicable"))
+        if nominal is None:
+            if where:
+                problems.append(f"Row {row_no}: Nominal is empty.")
+            continue
+        dataset = next((d for d, name in DATASETS.items() if (where or "").casefold() in (d, name.casefold())), None)
+        key = norm_code(nominal)
+        if dataset is None:
+            problems.append(f"Row {row_no}: Applicable has to be BS or Flown, not “{where or 'blank'}”.")
+        elif key in wanted and wanted[key][1] != dataset:
+            problems.append(f"Row {row_no}: {nominal} is also in the file for {DATASETS[wanted[key][1]]}.")
+        elif current.get(key, dataset) != dataset:
+            problems.append(f"Row {row_no}: {nominal} is already on the {DATASETS[current[key]]} list.")
+        else:
+            wanted.setdefault(key, (nominal, dataset))
+    if problems:
+        raise UserError(f"Nothing was loaded. Fix {db.plural(len(problems), 'row')} in the Excel file first.", problems[:50])
+    if not wanted:
+        raise UserError("The sheet has no nominals under the header.")
+    before = {norm_code(r["nominal"]) for r in con.execute("SELECT nominal FROM nominals")}
+    if replace:
+        con.execute("DELETE FROM nominals")
+    new = [(n, d, db.now()) for key, (n, d) in wanted.items() if replace or key not in before]
+    con.executemany("INSERT INTO nominals VALUES(?,?,?)", new)
+    result = {"added": len(wanted.keys() - before), "unchanged": len(wanted.keys() & before), "removed": len(before - wanted.keys()) if replace else 0}
+    db.log(con, f"Loaded nominals from Excel: {result['added']} added, {result['removed']} removed")
+    return result
 
 
 def remove_nominals(con, nominals):

@@ -9,15 +9,16 @@ from .workbook import Writer
 
 
 class Sheet:
-    """A finished table: what goes on screen, into Excel, and into the history."""
+    """A finished table: what goes on screen, into Excel, and into the history. `also` holds small summaries of it."""
 
-    def __init__(self, title, headers, types, rows, total=None, decimals=None, intro=(), added_from=None):
+    def __init__(self, title, headers, types, rows, total=None, decimals=None, intro=(), added_from=None, also=()):
         self.title, self.headers, self.types, self.total = title, list(headers), list(types), total
-        self.rows, self.decimals, self.intro, self.added_from = list(rows), decimals, list(intro), added_from
+        self.rows, self.decimals, self.intro, self.added_from, self.also = list(rows), decimals, list(intro), added_from, list(also)
 
     def write_excel(self, path):
         book = Writer(path, self.decimals)
-        book.table(self.title, self.headers, self.types, self.rows, intro=self.intro, total=self.total, added_from=self.added_from)
+        for sheet in [*self.also, self]:
+            book.table(sheet.title, sheet.headers, sheet.types, sheet.rows, intro=sheet.intro, total=sheet.total, added_from=sheet.added_from)
         book.close()
 
 
@@ -30,8 +31,9 @@ def keep(con, kind, name, dataset, period_from, period_to, sheet):
         if types[i] != "text" and any(isinstance(v, str) for v in values) and not _all_dates(types[i], values):
             types[i], columns[i] = "text", [to_text(v) for v in values]
     layout = {"title": sheet.title, "headers": sheet.headers, "types": types, "total": sheet.total,
-              "decimals": sheet.decimals, "intro": sheet.intro, "added_from": sheet.added_from}
-    digest = hashlib.sha256(json.dumps([kind, name, dataset, period_from, period_to, sheet.headers, sheet.total, sheet.decimals]).encode())
+              "decimals": sheet.decimals, "intro": sheet.intro, "added_from": sheet.added_from,
+              "also": [{"title": a.title, "headers": a.headers, "types": a.types, "rows": [list(r) for r in a.rows]} for a in sheet.also]}
+    digest = hashlib.sha256(json.dumps([kind, name, dataset, period_from, period_to, sheet.headers, sheet.total, sheet.decimals, layout["also"]]).encode())
     for values in columns:
         digest.update(repr(values).encode())
     digest = digest.hexdigest()
@@ -69,4 +71,5 @@ def open_kept(con, kept_id):
         raise UserError("This file is no longer in the history.")
     table = store.read(store.path_of(row))
     layout = json.loads(row["layout"])
+    layout["also"] = [Sheet(**a) for a in layout.get("also", [])]
     return row, Sheet(rows=zip(*(store.values(table, n) for n in table.column_names)), **layout)

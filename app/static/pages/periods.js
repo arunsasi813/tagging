@@ -14,9 +14,12 @@ export async function render(root) {
   fill(root,
     head(latest ? month(latest.period) : "Overview", latest ? "The latest month, and what is left to do." : null,
       h("a", { class: "button primary", href: "#/upload" }, icon("upload"), "Upload files")),
-    !latest && empty(h("h2", {}, "Start with your two rule files, then the first month"),
-      h("p", {}, "Load the Mapping and Starts files, then the month's BS and Flown files. The app tags what it can and leaves you the rest."),
-      h("div", { class: "row" }, h("a", { class: "button primary", href: "#/upload" }, icon("upload"), "Upload files"))),
+    !latest && empty(h("h2", {}, "Three steps to get going"),
+      h("ol", { class: "start" },
+        h("li", {}, h("b", {}, "Fill your masters once."), " Mapping, Starts and Nominals stay in the app and are used for every month."),
+        h("li", {}, h("b", {}, "Add past data you already tagged."), " The app learns suggestions from it, and you can compare the system with it."),
+        h("li", {}, h("b", {}, "Upload the month's BS and Flown files."), " The app tags what it can and leaves you the rest.")),
+      h("div", { class: "row" }, h("a", { class: "button primary", href: "#/masters" }, icon("masters"), "Open Masters"), h("a", { class: "button", href: "#/past" }, icon("calendar"), "Add past data"), h("a", { class: "button", href: "#/upload" }, icon("upload"), "Upload files"))),
     latest && h("div", { class: "month" }, files.map((file) => latest.files[file]
       ? card(latest.period, file, latest.files[file], remove(latest.period, file, latest.files[file]))
       : h("section", { class: "panel month-file", "data-file": file }, h("div", {}, fileName(file)),

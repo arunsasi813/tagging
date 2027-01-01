@@ -1,6 +1,6 @@
 import { api, choice, count, empty, errorNote, fileName, fill, h, head, icon, iconButton, meta, month, note, resultTable, saveButton, table, when } from "../ui.js";
 
-const KINDS = { report: "Report", tagged: "Tagged file", test_run: "Test run" };
+const KINDS = { report: "Report", tagged: "Tagged file", test_run: "Test run", compare: "Comparison" };
 const STATES = { active: "In use", replaced: "Replaced", removed: "Removed" };
 let tab = "generated";
 
@@ -38,7 +38,9 @@ async function view(root, g, span) {
     saveButton([icon("save"), "Save to Excel"], "save_kept", { kept_id: g.id }, { class: "primary" })), body);
   try {
     const r = await api("view_kept", { kept_id: g.id });
-    fill(body, r.row_count > r.rows.length && note("", `Showing the first ${count(r.rows.length)} of ${count(r.row_count)} rows. The Excel file has them all.`),
+    const more = r.row_count > r.rows.length && note("", `Showing the first ${count(r.rows.length)} of ${count(r.row_count)} rows. The Excel file has them all.`);
+    fill(body, !r.also.length && more,
+      r.also.map((a) => [h("h2", {}, a.title), resultTable(a, r)]), r.also.length > 0 && [h("h2", {}, "Differences"), more],
       r.rows.length ? resultTable(r, r) : empty(h("p", {}, "This one has no rows.")));
   } catch (e) { fill(body, errorNote(e)); }
 }
