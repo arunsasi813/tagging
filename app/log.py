@@ -13,7 +13,7 @@ def _path():
 
 def begin():
     """The .exe has nowhere to print, so send it all to the log file."""
-    if sys.stdout is not None and sys.stderr is not None:
+    if not getattr(sys, "frozen", False) and sys.stdout is not None:
         return
     _path().parent.mkdir(parents=True, exist_ok=True)
     if _path().exists() and _path().stat().st_size > LARGEST:

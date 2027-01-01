@@ -31,6 +31,14 @@ def desktop(name):
         f"$g.CopyFromScreen($s.Location,[System.Drawing.Point]::Empty,$s.Size); $b.Save('{(SHOTS / name).resolve()}.png')")
 
 
+def keys(title, *presses):
+    """Type into the window with this title."""
+    done = powershell(
+        f"$w=New-Object -ComObject wscript.shell; foreach($i in 1..40){{ if($w.AppActivate('{title}')){{break}}; Start-Sleep -Milliseconds 250 }}; "
+        "Start-Sleep -Milliseconds 500; " + "; ".join(f"$w.SendKeys('{p}'); Start-Sleep -Milliseconds 300" for p in presses) + "; 'typed'")
+    assert done.endswith("typed"), done
+
+
 def answer(title, text, box):
     """Fill in a window of Windows itself and press its main button. `box` is the number of its text box."""
     user = ctypes.windll.user32
@@ -168,11 +176,15 @@ def main(play):
 
     page.get_by_role("button", name="Search tagged lines").first.click()
     time.sleep(3)
-    search = ana.find("search.html")
-    search.get_by_label("Search tagged lines").fill("interline")
-    search.wait_for_selector(".found li")
-    ana.shot("search", search)
+    # It is a window of its own, out of reach from here, so use the keyboard: search, then press the first "Use".
+    keys("Search tagged lines", "interline")
+    time.sleep(1.5)
     desktop("two-windows")
+    keys("Search tagged lines", "{TAB}", "{TAB}", "{ENTER}")
+    page.get_by_text("Tags ready").first.wait_for()
+    page.locator(".clickable tbody tr input").first.check()
+    print("tag handed over by the search window:", page.locator(".tagbar input").first.input_value(), flush=True)
+    assert page.locator(".tagbar input").first.input_value() == "Interline"
 
     nav(page, "Overview")
     page.get_by_role("button", name="Save to Excel").first.click(no_wait_after=True)

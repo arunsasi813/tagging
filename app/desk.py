@@ -63,15 +63,19 @@ class Desk:
             return
         self.search = webview.create_window(
             "Search tagged lines", f"{PAGES / 'search.html'}#{quote(json.dumps(request), safe='')}", js_api=self._bridge,
-            width=640, height=720, min_size=(460, 420), on_top=True, **self._beside_main(640), text_select=True, zoomable=True, background_color="#F6F7F9")
+            min_size=(460, 420), on_top=True, **self._beside_main(640, 720), text_select=True, zoomable=True, background_color="#F6F7F9")
         self.search.events.closed += self._search_closed
 
-    def _beside_main(self, width):
-        """Start at the right edge of the main window, clear of the tick boxes and the tag bar's inputs."""
+    def _beside_main(self, width, height):
+        """Start at the right edge of the main window, clear of the tick boxes, and not past the edge of the screen."""
         try:
-            return {"x": int(self.main.x + max(0, self.main.width - width - 24)), "y": int(self.main.y + 70)}
+            x, y = int(self.main.x + max(0, self.main.width - width - 24)), int(self.main.y + 70)
         except (TypeError, ValueError):  # the position is not known on every system
-            return {}
+            return {"width": width, "height": height}
+        if sys.platform == "win32":
+            bottom = max((s.y + s.height for s in webview.screens if s.x <= x < s.x + s.width), default=y + height)
+            height = max(420, min(height, int(bottom) - y - 56))
+        return {"x": x, "y": y, "width": width, "height": height}
 
     def _search_closed(self):
         self.search = None
