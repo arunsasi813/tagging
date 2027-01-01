@@ -174,7 +174,7 @@ label.check { display: flex; gap: 11px; align-items: flex-start; cursor: pointer
 .empty h2 { color: var(--ink); font-size: 24px; }
 .empty .row { justify-content: center; }
 #toasts { position: fixed; left: 50%; top: 18px; translate: -50% 0; display: grid; gap: 8px; z-index: 20; width: max-content; max-width: min(560px, calc(100vw - 40px)); pointer-events: none; }
-.toast { background: light-dark(#14161b, #f2f3f5); color: light-dark(#fff, #14161b); padding: 13px 20px; border-radius: 16px; box-shadow: var(--float); overflow-wrap: anywhere; font-weight: 600; }
+.toast { background: #fff; color: #14161b; outline: 1px solid #14161b1f; padding: 13px 20px; border-radius: 16px; box-shadow: var(--float); overflow-wrap: anywhere; font-weight: 600; }
 .toast.bad { background: var(--bad-fill); color: #fff; }
 
 /* ---------------------------------------------------------------- tables */
