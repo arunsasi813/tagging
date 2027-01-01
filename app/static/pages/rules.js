@@ -1,4 +1,4 @@
-import { api, busy, confirm, count, describeFilter, dialog, errorNote, fieldsOf, fileChoice, fileName, fill, filterEditor, h, head, icon, iconButton, loadMeta, meta, saveButton, select, sendFile, state, table, tagInputs, tagsOf, toast } from "../ui.js";
+import { api, busy, confirm, count, describeFilter, dialog, empty, errorNote, fieldsOf, fileChoice, fileName, fill, filterEditor, h, head, icon, iconButton, loadMeta, meta, saveButton, select, sendFile, state, table, tagInputs, tagsOf, toast } from "../ui.js";
 
 const SHOWN = 500;
 const SIGNS = [["REFUND", "exactly this"], ["REFUND%", "starts with"], ["%REFUND", "ends with"], ["%REFUND%", "anywhere"], ["REFUND%UK", "starts and ends with"], ["REF*ND", "* is one character"]];
@@ -20,17 +20,16 @@ export async function render(root) {
     try { await api("order_steps", { dataset: file, ids }); } catch (e) { toast(e.message, true); }
     redraw();
   };
-  fill(list, steps.map((s, at) => h("li", { "aria-current": s === current ? "true" : null, class: s.on ? null : "off" },
-    h("button", { class: "open-step", onclick: () => { state.step = s.id; render(root); } }, h("b", { class: "n" }, at + 1),
-      h("span", {}, h("span", { class: "title" }, s.name), h("span", { class: "small muted" }, `${count(s.rules)} ${s.rules === 1 ? "rule" : "rules"}${s.on ? "" : ", switched off"}`))),
-    h("span", { class: "moves" }, h("button", { title: "Move up", "aria-label": `Move ${s.name} up`, disabled: at === 0, onclick: move(at, -1) }, icon("up", 14)),
-      h("button", { title: "Move down", "aria-label": `Move ${s.name} down`, disabled: at === steps.length - 1, onclick: move(at, 1) }, icon("lower", 14))))),
-  h("li", { class: "last" }, h("b", { class: "n" }, icon("hand", 15)), h("span", {}, h("span", { class: "title" }, "Tag by hand"), h("span", { class: "small muted" }, "Whatever is still blank"))));
+  const stop = (cls, number, body, extra) => h("li", { class: cls.name, "aria-current": cls.current ? "true" : null }, h("div", { class: "stop" }, body(h("b", { class: "n" }, number)), extra));
+  fill(list, steps.map((s, at) => stop({ name: s.on ? null : "off", current: s === current }, at + 1,
+    (number) => h("button", { onclick: () => { state.step = s.id; render(root); } }, number, h("span", {}, h("span", { class: "title" }, s.name), h("span", { class: "small muted" }, `${count(s.rules)} ${s.rules === 1 ? "rule" : "rules"}${s.on ? "" : ", switched off"}`))),
+    steps.length > 1 && h("div", { class: "moves" }, h("button", { title: "Move earlier", "aria-label": `Move ${s.name} earlier`, disabled: at === 0, onclick: move(at, -1) }, icon("back", 15)),
+      h("button", { title: "Move later", "aria-label": `Move ${s.name} later`, disabled: at === steps.length - 1, onclick: move(at, 1) }, icon("next", 15))))),
+  stop({ name: "new" }, icon("plus", 17), (number) => h("button", { onclick: () => stepDialog(file, null, (id) => { state.step = id; redraw(); }) }, number, h("span", {}, h("span", { class: "title" }, "Add a step"), h("span", { class: "small muted" }, "With rules of its own")))),
+  stop({ name: "last" }, icon("hand", 17), (number) => [number, h("span", {}, h("span", { class: "title" }, "Tag by hand"), h("span", { class: "small muted" }, "Whatever is still blank"))]));
 
-  fill(root, head("Auto tagging", "Steps run from top to bottom. Each one only fills in tags that the steps above it left blank.", files),
-    h("div", { class: "beside" }, h("div", { class: "stack" }, list,
-      h("button", { onclick: () => stepDialog(file, null, (id) => { state.step = id; redraw(); }) }, icon("plus", 16), "Add a step")), view));
-  if (!current) return fill(view, h("div", { class: "panel empty" }, "There are no steps. Add one to start tagging automatically."));
+  fill(root, head("Auto tagging", "Every line goes through these steps in order. Each step only fills in tags that the ones before it left blank.", files), list, view);
+  if (!current) return fill(view, empty(h("p", {}, "There are no steps. Add one to start tagging automatically.")));
   await showStep(view, file, current, redraw);
 }
 

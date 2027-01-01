@@ -1,7 +1,8 @@
+import { mark, setupArt } from "./art.js";
 import { api, applyTheme, busy, errorNote, fill, h, icon, loadMeta, meta, picked, state, tagsOf, toast } from "./ui.js";
 
 const PAGES = [
-  ["periods", "Overview", "home"], ["upload", "Upload files", "upload"], ["lines", "Tag lines", "tag"], ["testrun", "Test run", "test"], null,
+  ["periods", "Overview", "home"], ["upload", "Upload", "upload"], ["lines", "Tag lines", "tag"], ["testrun", "Test run", "test"], null,
   ["compare", "Compare", "compare"], ["reports", "Reports", "report"], ["history", "History", "history"], null,
   ["masters", "Masters", "masters"], ["rules", "Auto tagging", "steps"], ["settings", "Settings", "settings"],
 ];
@@ -10,11 +11,11 @@ let visit = 0, started = false;
 
 function drawNav(page) {
   const dark = getComputedStyle(document.documentElement).colorScheme === "dark" || (!state.theme || state.theme === "system") && matchMedia("(prefers-color-scheme: dark)").matches;
-  fill(nav, h("div", { class: "brand" }, h("i", {}), h("span", {}, "Month-end tagging")),
-    PAGES.map((p) => p ? h("a", { href: `#/${p[0]}`, title: p[1], "aria-current": p[0] === (page === "past" ? "upload" : page) ? "page" : null }, icon(p[2]), h("span", {}, p[1])) : h("div", { class: "gap" })),
+  fill(nav, h("div", { class: "brand" }, mark(), h("span", {}, "Month-end tagging")),
+    PAGES.map((p) => p ? h("a", { href: `#/${p[0]}`, "aria-current": p[0] === (page === "past" ? "upload" : page) ? "page" : null }, icon(p[2]), h("span", {}, p[1])) : h("div", { class: "gap" })),
     h("div", { class: "rest" }),
-    h("button", { class: "theme", title: dark ? "Light mode" : "Dark mode", onclick: () => { state.theme = dark ? "light" : "dark"; applyTheme(); drawNav(page); } },
-      icon(dark ? "sun" : "moon"), h("span", {}, dark ? "Light mode" : "Dark mode")));
+    h("button", { class: "theme", onclick: () => { state.theme = dark ? "light" : "dark"; applyTheme(); drawNav(page); } },
+      icon(dark ? "sun" : "moon"), h("span", {}, dark ? "Light" : "Dark")));
 }
 
 async function open() {
@@ -51,7 +52,7 @@ function setup({ path, problem, fixed }) {
     try { if (await api("choose_folder")) { fill(main, h("p", { class: "muted" }, "Opening…")); open(); } }
     catch (error) { fill(message, errorNote(error)); }
   }) }, icon("folder", 16), problem ? "Choose another folder" : "Choose the folder");
-  fill(main, h("section", { class: "panel stack" }, h("div", { class: "brand" }, h("i", {}), h("span", {}, "Month-end tagging")),
+  fill(main, setupArt(), h("section", { class: "panel stack" }, h("div", { class: "brand" }, mark(40), h("span", {}, "Month-end tagging")),
     h("h1", {}, problem ? "The data folder is not open" : "Where should the data be kept?"),
     problem ? h("p", { class: "muted" }, `The app uses this folder: ${path}`)
       : [h("p", {}, "Choose a folder on your shared drive. Everyone who uses the app chooses the same one, and this PC remembers it."),

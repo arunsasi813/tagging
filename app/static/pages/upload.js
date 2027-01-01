@@ -1,4 +1,4 @@
-import { amount, api, busy, choice, count, errorNote, fileName, fill, h, head, icon, lines, loadMeta, meta, month, note, select, sendFile, splitBar, state, table } from "../ui.js";
+import { amount, api, busy, choice, count, errorNote, fileName, fill, h, head, icon, iconButton, lines, loadMeta, meta, month, note, select, sendFile, splitBar, state, table } from "../ui.js";
 
 const NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -8,20 +8,22 @@ export async function render(root) {
   const today = new Date();
   if (!state.uploadPeriod) state.uploadPeriod = today.toISOString().slice(0, 7);
   const cards = Object.keys(meta.datasets).map((file) => new Card(file, existing, (period) => { state.uploadPeriod = period; drawPeriod(); }));
-  const picker = h("div", { class: "row" });
+  const picker = h("div", { class: "stepper" });
 
   function drawPeriod() {
     const [y, m] = state.uploadPeriod.split("-");
-    const years = []; for (let i = Math.min(+y, today.getFullYear() - 5); i <= today.getFullYear() + 1; i++) years.push([String(i), i]);
+    const years = []; for (let i = Math.min(+y, today.getFullYear() - 5); i <= Math.max(+y, today.getFullYear() + 1); i++) years.push([String(i), i]);
     const set = (year, mon) => { state.uploadPeriod = `${year}-${mon}`; drawPeriod(); };
-    fill(picker, h("strong", {}, "Period"),
+    const step = (by) => { const at = +y * 12 + +m - 1 + by; set(String(Math.floor(at / 12)), String((at % 12) + 1).padStart(2, "0")); };
+    fill(picker, iconButton("back", "Month before", () => step(-1), "square"),
       select(NAMES.map((n, i) => [String(i + 1).padStart(2, "0"), n]), m, { "aria-label": "Month", onchange: (e) => set(y, e.target.value) }),
-      select(years, y, { "aria-label": "Year", onchange: (e) => set(e.target.value, m) }));
+      select(years, y, { "aria-label": "Year", onchange: (e) => set(e.target.value, m) }),
+      iconButton("next", "Month after", () => step(1), "square"));
     cards.forEach((c) => c.draw());
   }
   drawPeriod();
-  fill(root, head("Upload files", "Each file is checked before anything is saved, then the system tags it with your masters: first Mapping, then Starts.", picker),
-    uploadTabs("month"), mastersLine(), h("div", { class: "two" }, cards.map((c) => c.el)));
+  fill(root, head("Upload files", "Each file is checked before anything is saved, then tagged with your masters: first Mapping, then Starts.", uploadTabs("month"), picker),
+    h("div", { class: "two" }, cards.map((c) => c.el)), mastersLine());
 }
 
 /** This month's files, or months that were tagged before the app was there. */
@@ -74,7 +76,7 @@ class Card {
     const drop = h("label", { class: "drop",
       ondragover: (e) => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"),
       ondrop: (e) => { e.preventDefault(); if (e.dataTransfer.files[0]) this.send(e.dataTransfer.files[0]); } },
-    input, icon("sheet", 28), h("b", {}, `Choose the ${this.name} file`), h("span", { class: "muted" }, "or drop it here (.xlsx)"));
+    input, icon("sheet", 40), h("b", {}, `Choose the ${this.name} file`), h("span", { class: "muted" }, "or drop it here"));
     const now = this.existing(this.file);
     return [this.error && errorNote(this.error), drop,
       now && h("p", { class: "muted small" }, `${month(state.uploadPeriod)} already has ${lines(now.lines)} from ${now.filename}. A new file will replace it.`)];

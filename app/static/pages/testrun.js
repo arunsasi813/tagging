@@ -20,7 +20,7 @@ export async function render(root) {
     const any = r.difference_count > 0, willChange = r.counts.new + r.counts.changed + r.counts.removed;
     const before = (v) => v ?? h("span", { class: "muted" }, "(blank)");
     fill(result,
-      any ? h("div", { class: "tiles" }, Object.entries(KINDS).map(([k, [name, text]]) => h("div", { class: "tile" }, h("b", {}, count(r.counts[k])), h("div", {}, name), h("div", { class: "small muted" }, text))))
+      any ? h("div", { class: "tiles" }, Object.entries(KINDS).map(([k, [name, text]]) => h("div", { class: `tile ${k === "new" ? "main" : ""}` }, h("b", {}, count(r.counts[k])), h("div", { class: "name" }, name), h("div", { class: "small muted" }, text))))
         : note("good", `No differences. All ${lines(r.lines_checked)} of ${title} match the rules as they are now.`),
       any && h("div", { class: "row spread" }, h("h2", {}, "Differences"), saveButton([icon("save"), "Save all differences to Excel"], "save_test_run", what)),
       any && table([

@@ -37,7 +37,7 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 ## The first time
 
 1. **Masters.** Load the Mapping and Starts files and enter the nominals, by hand or from Excel. They stay in the app and are used for every month, until you change them on this page.
-2. **Upload files > Past tagged data.** Add the months you already tagged in Excel. One file can hold many months: each line goes to the month of its GL date. Their tags are taken as they are, and nothing is tagged again. Suggestions learn from them, and Compare can measure the system against them.
+2. **Upload > Past tagged data.** Add the months you already tagged in Excel. One file can hold many months: each line goes to the month of its GL date. Their tags are taken as they are, and nothing is tagged again. Suggestions learn from them, and Compare can measure the system against them.
 
 A past file has the same columns as the monthly file, plus the tag columns: TAG for Flown (it may also be called Primary Tag), and Account, Primary Tag, Secondary Tag, Forward Sales and MD report for BS.
 
@@ -45,7 +45,7 @@ A past file has the same columns as the monthly file, plus the tag columns: TAG 
 
 | Page | What you do there |
 | --- | --- |
-| Upload files | Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the master. |
+| Upload | Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the master. |
 | Tag lines | Tag what the system left. Work line by line or in groups, accept suggestions, and search earlier tagging in a separate window. |
 | Test run | After changing a master, see what it would change in one month. It is view only. **Rerun** applies it to the whole month. |
 | Compare | See how accurate the system is, for one or more months. It never changes anything. |
@@ -149,4 +149,4 @@ A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api
 .venv/bin/python -m pytest
 ```
 
-The font is [Onest](https://github.com/googlefonts/onest) (SIL Open Font License) and the icons are from [Lucide](https://lucide.dev) (ISC License).
+The fonts are [Mona Sans](https://github.com/github/mona-sans) and, for figures in tables, [Onest](https://github.com/googlefonts/onest) (both SIL Open Font License), and the icons are from [Lucide](https://lucide.dev) (ISC License).

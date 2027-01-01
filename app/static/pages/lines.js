@@ -1,4 +1,4 @@
-import { amount, api, busy, choice, confirm, count, describeFilter, dialog, empty, fieldsOf, fileChoice, fill, filterEditor, h, head, icon, iconButton, isNumber, lines, meta, month, noPeriods, percentBadge, periodChoice, picked as handed, show, state, tagInputs, tagPills, tagsOf, toast, pill } from "../ui.js";
+import { amount, api, band, busy, choice, confirm, count, describeFilter, dialog, empty, fieldsOf, fileChoice, fill, filterEditor, h, head, icon, iconButton, isNumber, lines, meta, month, noPeriods, percentBadge, periodChoice, picked as handed, show, state, tagInputs, tagPills, tagsOf, toast, pill } from "../ui.js";
 import { ruleDialog } from "./rules.js";
 
 const START = ["c_nominal", "c_sub_nominal", "c_analysis_key", "c_description", "c_accounted_value_sum", "c_currency", "c_gl_date", "c_journal_name", "c_customer_supplier_name", "tagged_by"];
@@ -47,7 +47,8 @@ export async function render(root) {
   const after = async (message) => { toast(message); await refreshTags(); await load({ page: view.tab === "todo" ? 1 : view.page, keep: true }); };
 
   // ---------------------------------------------------------------- the page around the list
-  const body = h("div", { class: "stack" }), bar = h("div", {}), acceptBar = h("div", {});
+  const body = h("div", { class: "work" }), bar = h("div", {}), acceptBar = h("div", {});
+  const hint = h("div", { class: "field-box hint stack tight" }, h("h3", {}, "Tagging by hand"), h("p", { class: "small muted" }, "Click a line to select it, or Shift-click for a range. Then give all of them the same tags here."));
   let typing;
   const search = h("input", { type: "search", placeholder: "Search nominal, description, supplier, invoice…", "aria-label": "Search lines",
     oninput: () => { clearTimeout(typing); typing = setTimeout(() => load({ search: search.value }), 300); } });
@@ -55,18 +56,19 @@ export async function render(root) {
   function draw() {
     const s = data.counts, tabs = { todo: s.to_tag, tagged: s.status.Tagged, person: s.by.filter((b) => ["Manual", "Suggestion"].includes(b.name)).reduce((n, b) => n + b.lines, 0), all: s.lines };
     fill(body,
-      h("div", { class: "row spread" },
-        choice("Show", Object.entries(TABS).map(([k, [name]]) => [k, `${name} ${count(tabs[k])}`]), view.tab, (tab) => load({ tab })),
-        view.tab === "todo" && choice("View", [["lines", "Lines"], ["groups", "Groups"]], view.mode, (mode) => { state.mode = mode; load({ mode }); })),
-      h("div", { class: "row" }, h("div", { class: "searchbox grow" }, icon("search", 16), search),
-        !view.filtering && view.filters.map((f, i) => h("span", { class: "chip" }, describeFilter(file, f), h("button", { "aria-label": "Remove filter", onclick: () => load({ filters: view.filters.filter((_, j) => j !== i) }) }, icon("close", 14)))),
-        h("button", { "aria-expanded": String(view.filtering), onclick: () => { view.filtering = !view.filtering; draw(); } }, icon("filter", 16), view.filtering ? "Hide filters" : "Filter"),
-        !grouping() && h("button", { onclick: chooseColumns }, icon("columns", 16), "Columns")),
-      view.filtering && h("div", { class: "panel toolbar" }, filterEditor(file, view.filters, (filters) => load({ filters }))),
-      grouping() && groupBar(),
-      view.tab === "todo" && acceptBar,
-      grouping() ? groupTable() : lineTable(),
-      footer(), bar);
+      h("section", { class: "sheet" },
+        h("div", { class: "row spread" },
+          choice("Show", Object.entries(TABS).map(([k, [name]]) => [k, `${name} ${count(tabs[k])}`]), view.tab, (tab) => load({ tab })),
+          view.tab === "todo" && choice("View", [["lines", "Lines"], ["groups", "Groups"]], view.mode, (mode) => { state.mode = mode; load({ mode }); })),
+        h("div", { class: "row" }, h("div", { class: "searchbox grow" }, icon("search", 17), search),
+          !view.filtering && view.filters.map((f, i) => h("span", { class: "chip" }, describeFilter(file, f), h("button", { "aria-label": "Remove filter", onclick: () => load({ filters: view.filters.filter((_, j) => j !== i) }) }, icon("close", 14)))),
+          h("button", { "aria-expanded": String(view.filtering), onclick: () => { view.filtering = !view.filtering; draw(); } }, icon("filter", 17), view.filtering ? "Hide" : "Filter"),
+          !grouping() && h("button", { onclick: chooseColumns }, icon("columns", 17), "Columns")),
+        view.filtering && h("div", { class: "field-box" }, filterEditor(file, view.filters, (filters) => load({ filters }))),
+        grouping() && groupBar(),
+        grouping() ? groupTable() : lineTable(),
+        footer()),
+      h("aside", { class: "inspector", "aria-label": "Tagging" }, bar, view.tab === "todo" && acceptBar, hint));
     drawBar();
     if (view.tab === "todo") drawAccept();
   }
@@ -90,8 +92,8 @@ export async function render(root) {
     const slider = h("input", { type: "range", min: 50, max: 100, value: view.percent, "aria-label": "Grouping percentage", oninput: () => { number.value = slider.value; }, onchange: () => set(slider.value) });
     const set = (v) => load({ percent: Math.min(100, Math.max(50, Math.round(+v) || standard.group_percent)) });
     const changed = view.percent !== standard.group_percent || view.ignoreNumbers !== standard.ignore_numbers;
-    return h("div", { class: "panel toolbar" },
-      h("div", { class: "row" }, icon("layers"), h("strong", {}, "Group descriptions that are at least"), slider, number, h("strong", {}, "% alike")),
+    return h("div", { class: "toolbar" },
+      h("div", { class: "row" }, h("strong", {}, "Group descriptions at least"), slider, number, h("strong", {}, "% alike")),
       h("div", { class: "row" }, h("label", { class: "check" }, h("input", { type: "checkbox", checked: view.ignoreNumbers, onchange: (e) => load({ ignoreNumbers: e.target.checked }) }), "Ignore numbers"),
         changed && h("button", { class: "quiet little", onclick: () => load({ percent: standard.group_percent, ignoreNumbers: standard.ignore_numbers }) }, icon("undo", 15), `Back to standard (${standard.group_percent}%)`)));
   }
@@ -101,8 +103,8 @@ export async function render(root) {
     const rows = data.groups.flatMap((g) => groupRows(g));
     const box = h("input", { type: "checkbox", "aria-label": "Select every group shown", onchange: () => { data.groups.forEach((g) => g.ids.forEach((i) => (box.checked ? chosen.add(i) : chosen.delete(i)))); mark(); } });
     marks = [() => { const all = data.groups.every((g) => g.ids.every((i) => chosen.has(i))); box.checked = all; box.indeterminate = !all && chosen.size > 0; }, ...rows.map((r) => r.mark).filter(Boolean)];
-    const el = h("div", { class: "scroll", tabindex: "0" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, box), h("th", {}, "Description"), h("th", { class: "num" }, "Lines"), h("th", { class: "num" }, "Accounted value"),
-      h("th", {}, "Nominal"), h("th", { class: "tag" }, "Suggested tag"), h("th", {}))), h("tbody", {}, rows.map((r) => r.tr))));
+    const el = h("div", { class: "scroll", tabindex: "0" }, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, box), h("th", {}, "Description"), h("th", { class: "num" }, "Lines"), h("th", {}, "Suggested tag"), h("th", {}),
+      h("th", { class: "num" }, "Accounted value"), h("th", {}, "Nominal"))), h("tbody", {}, rows.map((r) => r.tr))));
     mark();
     return el;
   }
@@ -121,25 +123,25 @@ export async function render(root) {
       found.rows.forEach((r) => loaded.set(r.row_no, r));
       const made = linesInside(found.rows);
       marks.push(...made.marks);
-      fill(inside, made.el, g.ids.length > some.length && h("p", { class: "muted small", style: "padding:8px 12px" }, `Showing the first ${SIZE} of ${count(g.ids.length)} lines. Selecting the group selects all of them.`));
+      fill(inside, h("div", {}, made.el), g.ids.length > some.length && h("p", { class: "muted small", style: "padding:8px 12px" }, `Showing the first ${SIZE} of ${count(g.ids.length)} lines. Selecting the group selects all of them.`));
       mark();
     }
     const tr = h("tr", { onclick: () => { opened.has(key) ? opened.delete(key) : opened.add(key); unfold(); }, style: "cursor:pointer" },
       h("td", { onclick: (e) => e.stopPropagation() }, box),
       h("td", { class: "wide" }, h("div", { class: "row nowrap" }, arrow, h("div", {}, h("div", {}, g.description || h("span", { class: "muted" }, "(no description)")),
         g.wordings > 1 && h("div", { class: "sub" }, `${count(g.wordings)} wordings${g.alike < 100 ? `, at least ${g.alike}% alike` : view.ignoreNumbers ? ", only the numbers differ" : ""}`)))),
-      h("td", { class: "num" }, count(g.ids.length)), h("td", { class: "num" }, amount(g.value)),
-      h("td", { title: g.nominals.join(", ") }, g.nominals.slice(0, 2).join(", "), g.nominals.length > 2 && h("span", { class: "muted" }, ` +${g.nominals.length - 2}`)),
+      h("td", { class: "num" }, count(g.ids.length)),
       h("td", {}, suggestionCell(g.suggestion, () => { const part = g.ids.filter((i) => chosen.has(i)); return part.length ? part : g.ids; })),
-      h("td", {}, searchButton(g.description)));
+      h("td", {}, searchButton(g.description)), h("td", { class: "num" }, amount(g.value)),
+      h("td", { title: g.nominals.join(", ") }, g.nominals.slice(0, 2).join(", "), g.nominals.length > 2 && h("span", { class: "muted" }, ` +${g.nominals.length - 2}`)));
     unfold();
     return [{ tr, mark: () => { const n = g.ids.filter((i) => chosen.has(i)).length; box.checked = n === g.ids.length; box.indeterminate = n > 0 && n < g.ids.length; tr.classList.toggle("picked", n > 0); } }, { tr: below }];
   }
 
   function linesInside(rows) {
     const columns = shownColumns().filter((f) => !f.tag && f.key !== "tagged_by");
-    const marks = [];
-    const el = h("table", { class: "clickable" }, h("thead", {}, h("tr", {}, h("th", {}), tags.map((t) => h("th", { class: "tag" }, t.name)), columns.map((f) => h("th", { class: isNumber(f.dtype) ? "num" : null }, f.name)))),
+    const marks = [], plain = (f) => h("th", { class: isNumber(f.dtype) ? "num" : null }, f.name);
+    const el = h("table", { class: "clickable" }, h("thead", {}, h("tr", {}, h("th", {}), ordered(columns).slice(0, 2).flat().map(plain), tags.map((t) => h("th", {}, t.name)), ordered(columns)[2].map(plain))),
       h("tbody", {}, rows.map((r) => { const { tr, mark: m } = lineRow(r, columns, [], () => toggle([r.row_no], !chosen.has(r.row_no))); marks.push(m); return tr; })));
     return { el: h("div", { style: "overflow-x:auto" }, el), marks };
   }
@@ -149,18 +151,21 @@ export async function render(root) {
   const mark = () => { marks.forEach((m) => m()); drawBar(); };
   const toggle = (ids, on) => { ids.forEach((i) => (on ? chosen.add(i) : chosen.delete(i))); everything = false; mark(); };
 
+  // The description comes first with the suggestion right beside it, then the value: that is what people decide by.
+  const only = (columns, key) => columns.filter((f) => f.key === key), DESCRIPTION = "c_description", VALUE = "c_accounted_value_sum";
+  const ordered = (columns) => [only(columns, DESCRIPTION), only(columns, VALUE), columns.filter((f) => ![DESCRIPTION, VALUE].includes(f.key))];
   function lineRow(r, columns, extra, onpick) {
-    const box = h("input", { type: "checkbox", "aria-label": `Select row ${r.row_no}` });
-    const tr = h("tr", { onmousedown: (e) => e.shiftKey && e.preventDefault(), onclick: (e) => onpick(e) }, h("td", {}, box), extra,
-      tags.map((t) => h("td", {}, r[t.key] && pill(r[t.key]))),
-      columns.map((f) => h("td", { class: [isNumber(f.dtype) && "num", f.key === "c_description" && "wide"].filter(Boolean).join(" ") || null }, show(r[f.key], f.dtype))));
+    const box = h("input", { type: "checkbox", "aria-label": `Select row ${r.row_no}` }), [lead, value, rest] = ordered(columns);
+    const cell = (f) => h("td", { class: [isNumber(f.dtype) && "num", f.key === "c_description" && "wide"].filter(Boolean).join(" ") || null }, show(r[f.key], f.dtype));
+    const tr = h("tr", { onmousedown: (e) => e.shiftKey && e.preventDefault(), onclick: (e) => onpick(e) }, h("td", {}, box), lead.map(cell), extra, value.map(cell),
+      tags.map((t) => h("td", {}, r[t.key] && pill(r[t.key]))), rest.map(cell));
     return { tr, mark: () => { box.checked = chosen.has(r.row_no); tr.classList.toggle("picked", box.checked); } };
   }
 
   function lineTable() {
     if (!data.rows.length) return nothing();
     const columns = shownColumns().filter((f) => !f.tag), todo = view.tab === "todo", ids = data.rows.map((r) => r.row_no);
-    const made = data.rows.map((r, at) => lineRow(r, columns, todo && [h("td", { onclick: (e) => e.stopPropagation() }, searchButton(r.c_description)), h("td", {}, suggestionCell(r.suggestion, () => [r.row_no]))], (e) => {
+    const made = data.rows.map((r, at) => lineRow(r, columns, todo && [h("td", {}, suggestionCell(r.suggestion, () => [r.row_no], r)), h("td", { onclick: (e) => e.stopPropagation() }, searchButton(r.c_description))], (e) => {
       const from = e.shiftKey && lastPick != null ? Math.min(at, lastPick) : at, to = e.shiftKey && lastPick != null ? Math.max(at, lastPick) : at;
       lastPick = at;
       toggle(ids.slice(from, to + 1), !chosen.has(r.row_no));
@@ -171,7 +176,7 @@ export async function render(root) {
     const sorter = (f) => h("th", { class: [isNumber(f.dtype) && "num", f.tag && "tag"].filter(Boolean).join(" ") || null, "aria-sort": view.sort === f.key ? (view.descending ? "descending" : "ascending") : null },
       h("button", { onclick: () => load({ sort: f.key, descending: view.sort === f.key && !view.descending }) }, f.name + arrow(f)));
     const el = h("div", { class: "scroll clickable", tabindex: "0" }, h("table", {},
-      h("thead", {}, h("tr", {}, h("th", {}, all), todo && [h("th", {}), h("th", { class: "tag" }, "Suggested tag")], tags.map((t) => sorter(known.get(t.key))), columns.map(sorter))),
+      h("thead", {}, h("tr", {}, h("th", {}, all), ordered(columns)[0].map(sorter), todo && [h("th", {}, "Suggested tag"), h("th", {})], ordered(columns)[1].map(sorter), tags.map((t) => sorter(known.get(t.key))), ordered(columns)[2].map(sorter))),
       h("tbody", {}, made.map((m) => m.tr))));
     mark();
     return el;
@@ -181,15 +186,15 @@ export async function render(root) {
   const openSearch = (text) => api("open_search", { dataset: file, text: (text || "").split(/\s+/).filter((w) => w && !/\d/.test(w)).join(" ") || text || "" }).catch((e) => toast(e.message, true));
 
   // ---------------------------------------------------------------- suggestions from past tagging
-  function suggestionCell(s, ids) {
+  /** Accepting only fills what is still blank, so for one line only those tags are shown. */
+  function suggestionCell(s, ids, line = {}) {
     if (!s) return h("span", { class: "muted small" }, "–");
     const like = s.example;
     const why = `The closest tagged line is ${s.alike}% alike${s.same_nominal ? "" : ", but under another nominal"}. ${count(s.agree)} of ${count(s.of)} lines like it have ${tags.length > 1 ? "these tags" : "this tag"}.`;
-    return h("div", { onclick: (e) => e.stopPropagation() }, h("div", { class: "suggestion" }, percentBadge(s.percent, why), h("div", { class: "row nowrap tight" }, tagPills(file, s.tags)),
-      h("button", { class: "little", title: "Give it this tag", onclick: (e) => busy(e.currentTarget, "…", async () => {
+    return h("div", { onclick: (e) => e.stopPropagation() }, h("div", { class: "suggestion" }, h("button", { class: "little square", title: "Accept this suggestion", "aria-label": "Accept this suggestion", onclick: (e) => busy(e.currentTarget, "…", async () => {
         const done = await api("accept_suggestion", { selection: pick(ids()), tags: s.tags });
         await after(`${lines(done.lines)} tagged.`);
-      }) }, icon("check", 15), "Accept")),
+      }) }, icon("check", 16)), percentBadge(s.percent, why), h("div", { class: "pills" }, tagPills(file, Object.fromEntries(Object.entries(s.tags).filter(([key]) => !line[key]))))),
     h("div", { class: "example", title: `${why}\nExample: ${like.description} (${month(like.period)}, row ${like.row_no})` }, `Like “${like.description}”, ${month(like.period)}`));
   }
 
@@ -198,15 +203,17 @@ export async function render(root) {
     const mine = ++counting;
     if (!data.counts.to_tag) return fill(acceptBar), (acceptBar.className = "");
     // The bar takes its place straight away, so that the list does not move under the mouse when the count arrives.
-    acceptBar.className = "panel toolbar";
-    if (!acceptBar.hasChildNodes()) fill(acceptBar, h("div", { class: "row" }, icon("idea"), h("span", { class: "muted" }, "Looking for suggestions from past tagging…")), h("button", { disabled: true }, "…"));
+    acceptBar.className = "panel accept";
+    if (!acceptBar.hasChildNodes()) fill(acceptBar, h("div", { class: "inner stack tight" }, h("div", { class: "big" }, "…"), h("p", { class: "muted" }, "Looking for suggestions from past tagging")));
     const selection = { ...query(), batch: data.batch, expected: 0 };
     const { lines: n } = await api("count_suggestions", { selection, percent: view.accept }).catch(() => ({ lines: 0 }));
     if (mine !== counting) return;
     const number = h("input", { type: "number", class: "percent", min: 50, max: 100, value: view.accept, "aria-label": "Lowest percentage to accept", onchange: () => { view.accept = Math.min(100, Math.max(50, Math.round(+number.value) || 95)); drawAccept(); } });
-    fill(acceptBar, h("div", { class: "row" }, icon("idea"), h("strong", {}, "Suggestions from past tagging that are at least"), number, h("strong", {}, "% sure")),
+    fill(acceptBar, h("div", { class: "inner stack" },
+      h("div", {}, h("div", { class: "big" }, count(n)), h("p", { class: "muted" }, `${n === 1 ? "line has" : "lines have"} a suggestion from past tagging`)),
+      h("label", { class: "row nowrap" }, "At least", number, "% sure"),
       h("button", { class: n ? "primary" : "", disabled: !n, onclick: () => confirm(`Accept ${n === 1 ? "1 suggestion" : `${count(n)} suggestions`}?`, `Each line gets its own suggested tag. Only suggestions of ${view.accept}% or more are used, and tags a line already has are kept.`, `Tag ${lines(n)}`,
-        async () => { const done = await api("accept_all_suggestions", { selection: { ...selection, expected: n }, percent: view.accept }); await after(`${lines(done.lines)} tagged.`); }) }, icon("check", 16), n ? `Accept all ${count(n)}` : "None this sure"));
+        async () => { const done = await api("accept_all_suggestions", { selection: { ...selection, expected: n }, percent: view.accept }); await after(`${lines(done.lines)} tagged.`); }) }, icon("check", 17), n ? `Accept all ${count(n)}` : "None this sure")));
   }
 
   // ---------------------------------------------------------------- the bar that tags the selected lines
@@ -224,23 +231,28 @@ export async function render(root) {
     }, 0);
   }
   function drawBar() {
+    hint.hidden = chosen.size > 0;
     if (!chosen.size) return fill(bar), (bar.className = "");
     const typed = bar.hasChildNodes() ? inputs.values() : handed.file === file ? handed.tags : {};
     if (handed.file === file) handed.file = handed.tags = null;
-    bar.className = "tagbar stack tight";
+    bar.className = "tagbar ready";
     inputs = tagInputs(file, typed, suggestions);
     const n = everything ? data.total : chosen.size, seen = [...chosen].map((i) => loaded.get(i)).filter(Boolean);
     const first = seen[0] || data.groups?.find((g) => chosen.has(g.ids[0]));
+    const found = first?.suggestion, mine = seen.some((r) => tags.some((t) => ["manual", "suggestion", "file"].includes(r[`s_${t.key.slice(2)}`])));
     fill(bar,
-      h("div", { class: "row" }, h("strong", {}, `${lines(n)} selected`), h("span", { class: "muted" }, `accounted value ${amount(chosenValue())}`),
-        !everything && !grouping() && chosen.size === data.rows.length && data.total > data.rows.length && h("button", { class: "quiet little", onclick: () => { everything = true; drawBar(); } }, `Select all ${count(data.total)} matching lines`),
-        h("button", { class: "quiet little", onclick: () => { chosen.clear(); everything = false; mark(); } }, "Clear")),
-      h("form", { onsubmit: (e) => { e.preventDefault(); apply(e.submitter); } }, inputs.el, h("button", { class: "primary" }, icon("tag", 16), `Tag ${lines(n)}`),
-        h("button", { type: "button", onclick: () => openSearch(first?.c_description ?? first?.description) }, icon("search", 16), "Search tagged"),
-        h("button", { type: "button", onclick: () => makeRule(first) }, "Make a rule"),
-        seen.some((r) => tags.some((t) => ["manual", "suggestion", "file"].includes(r[`s_${t.key.slice(2)}`]))) &&
-          h("button", { type: "button", class: "quiet", onclick: () => confirm("Give these lines back to the rules?", `Tags made by hand, accepted or uploaded on ${lines(n)} are removed, and the auto tagging steps run on them again.`, "Use the rules",
-            async () => { await api("reset_lines", { selection: selection() }); await after("The steps have tagged these lines again."); }) }, "Use the rules instead")),
+      h("div", { class: "row spread nowrap", style: "align-items:flex-start" },
+        h("div", {}, h("div", { class: "big" }, count(n)), h("div", { class: "muted small" }, `${n === 1 ? "line" : "lines"} selected, ${amount(chosenValue())}`)),
+        iconButton("close", "Clear the selection", () => { chosen.clear(); everything = false; mark(); }, "little square")),
+      !everything && !grouping() && chosen.size === data.rows.length && data.total > data.rows.length && h("button", { class: "little", onclick: () => { everything = true; drawBar(); } }, `Select all ${count(data.total)} matching lines`),
+      h("form", { onsubmit: (e) => { e.preventDefault(); apply(e.submitter); } },
+        found && h("button", { type: "button", class: "quiet little", style: "justify-content:flex-start;height:auto;flex-wrap:wrap;white-space:normal;padding-block:8px", title: `Like “${found.example.description}”, ${month(found.example.period)}`, onclick: () => inputs.fill(found.tags) }, `Fill in the ${found.percent}% suggestion`, tagPills(file, found.tags)),
+        h("div", { class: "boxes" }, inputs.el), h("button", { class: "primary" }, icon("tag", 17), `Tag ${lines(n)}`),
+        h("div", { class: "wrap" },
+          h("button", { type: "button", class: "little", onclick: () => openSearch(first?.c_description ?? first?.description) }, icon("search", 15), "Search tagged"),
+          h("button", { type: "button", class: "little", onclick: () => makeRule(first) }, icon("plus", 15), "Make a rule")),
+        mine && h("button", { type: "button", class: "quiet little", onclick: () => confirm("Give these lines back to the rules?", `Tags made by hand, accepted or uploaded on ${lines(n)} are removed, and the auto tagging steps run on them again.`, "Use the rules",
+          async () => { await api("reset_lines", { selection: selection() }); await after("The steps have tagged these lines again."); }) }, "Use the rules instead")),
       tags.length > 1 && h("p", { class: "small muted" }, "A box left empty keeps what the line already has."));
   }
   function apply(button) {
@@ -267,7 +279,6 @@ export async function render(root) {
       (close) => h("button", { class: "primary", onclick: () => { state[columnsKey] = boxes.filter(([, b]) => b.checked).map(([k]) => k); close(); draw(); } }, "Show these"));
   }
 
-  fill(root, head("Tag lines", "What the auto tagging steps left for you. Click a line to select it, Shift-click for a range.",
-    files, periods, h("button", { onclick: () => openSearch("") }, icon("search", 16), "Search tagged lines")), body);
+  fill(root, band("slim", "Tag lines", null, files, periods, h("button", { onclick: () => openSearch("") }, icon("search", 17), "Search tagged lines")), body);
   await Promise.all([refreshTags(), load()]);
 }

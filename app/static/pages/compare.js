@@ -1,14 +1,15 @@
 // The system against the actual tags, for any months. This page only looks.
+import { gauge } from "../art.js";
 import { amount, api, busy, count, empty, errorNote, fileChoice, fill, h, head, icon, lines, meta, month, noPeriods, note, pill, saveButton, state, table } from "../ui.js";
 
-const percent = (rate) => (rate == null ? "–" : `${rate.toFixed(1)}%`);
+const percent = (rate) => (rate == null ? "–" : rate === 100 ? "100%" : `${rate.toFixed(1)}%`);
 const signed = (n, text) => (n > 0 ? `+${text}` : text);
 const SHOWN = 200;
 
 export async function render(root) {
   const files = fileChoice(() => render(root)), file = state.file;
   const periods = meta.periods.filter((p) => p.dataset === file).map((p) => p.period).sort();
-  const top = head("Compare", "Runs the system on the months you choose as if nobody had tagged them yet, and holds the result against the actual tags. Nothing is changed.", files);
+  const top = head("Compare", "The system tags these months again as if nobody had, and the result is held against the actual tags. Nothing is changed.", files);
   if (!periods.length) return fill(root, top, noPeriods());
   const key = `compare_${file}`;
   const chosen = new Set((state[key] || [periods.at(-1)]).filter((p) => periods.includes(p)));
@@ -36,7 +37,7 @@ export async function render(root) {
     });
   }
   drawMonths();
-  fill(root, top, h("section", { class: "panel stack" }, h("h2", {}, "Months"), months, h("div", {}, go)), result);
+  fill(root, top, h("section", { class: "panel row spread" }, h("div", { class: "stack tight grow" }, h("h2", {}, "Which months"), months), go), result);
 }
 
 function show(result, r, file, periods) {
@@ -61,10 +62,10 @@ function show(result, r, file, periods) {
 
   fill(result,
     h("div", { class: "tiles" },
-      h("div", { class: "tile" }, h("b", {}, percent(r.rates.accuracy)), h("div", {}, "Accuracy"), h("div", { class: "small muted" }, "of the tags the system gave are the actual ones")),
-      h("div", { class: "tile" }, h("b", {}, percent(r.rates.coverage)), h("div", {}, "Coverage"), h("div", { class: "small muted" }, "of the actual tags got an answer from the system")),
-      h("div", { class: "tile" }, h("b", {}, count(l.different)), h("div", {}, l.different === 1 ? "Line with a different tag" : "Lines with a different tag"), h("div", { class: "small muted" }, `accounted value ${amount(r.value_different)}`)),
-      h("div", { class: "tile" }, h("b", {}, count(l.blank)), h("div", {}, l.blank === 1 ? "Line left blank" : "Lines left blank"), h("div", { class: "small muted" }, "no rule gives the tag they have"))),
+      h("div", { class: "tile main" }, gauge(r.rates.accuracy || 0), h("b", {}, percent(r.rates.accuracy)), h("div", { class: "name" }, "Accuracy"), h("div", { class: "small muted" }, "of the tags the system gave are the actual ones")),
+      h("div", { class: "tile" }, gauge(r.rates.coverage || 0), h("b", {}, percent(r.rates.coverage)), h("div", { class: "name" }, "Coverage"), h("div", { class: "small muted" }, "of the actual tags got an answer from the system")),
+      h("div", { class: "tile" }, h("b", {}, count(l.different)), h("div", { class: "name" }, l.different === 1 ? "Line with a different tag" : "Lines with a different tag"), h("div", { class: "small muted" }, `accounted value ${amount(r.value_different)}`)),
+      h("div", { class: "tile" }, h("b", {}, count(l.blank)), h("div", { class: "name" }, l.blank === 1 ? "Line left blank" : "Lines left blank"), h("div", { class: "small muted" }, "no rule gives the tag they have"))),
     l.compared < l.all && note("", `${lines(l.all - l.compared)} of ${count(l.all)} have no actual tag, so they are not in these figures.`),
     h("div", { class: "row spread" }, h("h2", {}, "By month"), saveButton([icon("save", 16), "Save to Excel"], "save_compare", { dataset: file, periods })),
     table([

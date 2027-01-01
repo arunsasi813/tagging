@@ -1,4 +1,4 @@
-import { api, choice, count, empty, errorNote, fileName, fill, h, head, icon, iconButton, meta, month, note, resultTable, saveButton, table, when } from "../ui.js";
+import { api, choice, count, empty, errorNote, fileName, fill, h, head, icon, meta, month, note, resultTable, saveButton, table, when } from "../ui.js";
 
 const KINDS = { report: "Report", tagged: "Tagged file", test_run: "Test run", compare: "Comparison" };
 const STATES = { active: "In use", replaced: "Replaced", removed: "Removed" };
@@ -27,15 +27,15 @@ export async function render(root) {
       ], matching(uploads, (u) => `${u.filename} ${meta.datasets[u.dataset]} ${month(u.period)} ${STATES[u.state]}`), { empty: uploads.length ? "Nothing matches your search." : "No files have been uploaded yet." }));
   }
   draw();
-  fill(root, head("History", "Everything you generated and uploaded, kept as it was at the time. Save any of it to Excel again."),
-    h("div", { class: "row spread" }, choice("Show", [["generated", `Reports and files ${count(generated.length)}`], ["uploads", `Uploads ${count(uploads.length)}`]], tab, (t) => { tab = t; render(root); }),
-      h("div", { class: "searchbox", style: "width:min(340px,100%)" }, icon("search", 16), search)), body);
+  fill(root, head("History", "Everything you generated and uploaded, kept as it was at the time. Save any of it to Excel again.",
+    choice("Show", [["generated", `Reports and files ${count(generated.length)}`], ["uploads", `Uploads ${count(uploads.length)}`]], tab, (t) => { tab = t; render(root); })),
+  h("div", { class: "panel" }, h("div", { class: "searchbox" }, icon("search", 17), search)), body);
 }
 
 async function view(root, g, span) {
   const body = h("div", { class: "stack" }, h("p", { class: "muted" }, "Opening…"));
-  fill(root, h("header", { class: "head" }, h("div", { class: "row nowrap" }, iconButton("back", "Back to History", () => render(root)), h("div", {}, h("h1", {}, g.name), h("p", { class: "muted" }, `${KINDS[g.kind]}, ${meta.datasets[g.dataset]}, ${span}. Made ${when(g.created_at)}.`))),
-    saveButton([icon("save"), "Save to Excel"], "save_kept", { kept_id: g.id }, { class: "primary" })), body);
+  fill(root, head(g.name, `${KINDS[g.kind]}, ${meta.datasets[g.dataset]}, ${span}. Made ${when(g.created_at)}.`, h("button", { onclick: () => render(root) }, icon("back", 17), "Back to History"),
+    saveButton([icon("save", 17), "Save to Excel"], "save_kept", { kept_id: g.id }, { class: "primary" })), body);
   try {
     const r = await api("view_kept", { kept_id: g.id });
     const more = r.row_count > r.rows.length && note("", `Showing the first ${count(r.rows.length)} of ${count(r.row_count)} rows. The Excel file has them all.`);

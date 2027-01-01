@@ -14,7 +14,7 @@ function drawTop() {
   const pin = h("button", { class: "little", "aria-pressed": String(view.pinned), title: "Keep this window above the main one", onclick: async () => { view.pinned = !view.pinned; await api("pin_search", { on: view.pinned }); drawTop(); } },
     icon("pin", 15), view.pinned ? "Stays on top" : "Keep on top");
   fill(top, h("div", { class: "row spread" }, choice("File", Object.entries(meta.datasets), view.dataset, (dataset) => find({ dataset }), "files"), pin),
-    h("div", { class: "searchbox" }, icon("search", 16), input),
+    h("div", { class: "searchbox" }, icon("search", 17), input),
     h("label", { class: "check small" }, h("input", { type: "checkbox", checked: view.all, onchange: (e) => find({ all: e.target.checked }) }), "Also look in nominal, supplier, invoice and the other text columns"));
 }
 
@@ -35,11 +35,11 @@ const use = (tags) => (e) => busy(e.currentTarget, "…", async () => {
 });
 
 function draw(r) {
-  if (!r.total) return fill(results, h("div", { class: "panel empty" }, view.text ? "No tagged line has any of these words." : "No lines are tagged yet."));
+  if (!r.total) return fill(results, h("div", { class: "empty" }, view.text ? "No tagged line has any of these words." : "No lines are tagged yet."));
   const pages = Math.ceil(r.total / r.size);
   fill(results,
     r.matched < r.words && h("div", { class: "note warn" }, `No tagged line has every word. These have ${r.matched} of the ${r.words}.`),
-    view.text && h("section", { class: "panel stack tight" }, h("h2", {}, "Tags these lines have"), r.tags_used.map((u) => h("div", { class: "row spread" },
+    view.text && h("section", { class: "field-box stack tight" }, h("h2", {}, "Tags these lines have"), r.tags_used.map((u) => h("div", { class: "row spread" },
       h("div", { class: "row" }, tagPills(view.dataset, u.tags), h("span", { class: "muted small" }, `${lines(u.lines)}, ${Math.round((u.lines / r.total) * 100)}%`)),
       h("button", { class: "little", onclick: use(u.tags) }, "Use")))),
     h("p", { class: "muted small" }, view.text ? `${lines(r.total)} found, newest month first` : "The newest tagged lines"),

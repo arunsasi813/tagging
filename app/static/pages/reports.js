@@ -13,8 +13,7 @@ export async function render(root) {
   const main = document.getElementById("main");
   let current = reports.find((r) => r.id === state.report) || reports[0];
 
-  const drawList = () => fill(list, reports.map((r) => h("button", { "aria-current": r === current ? "true" : null, onclick: () => open(r) }, r.name)),
-    h("button", { class: "quiet", onclick: () => editor({ name: "", definition: blank() }) }, icon("plus", 16), "New report"));
+  const drawList = () => fill(list, reports.map((r) => h("button", { "aria-current": r === current ? "true" : null, onclick: () => open(r) }, r.name)));
 
   function open(report) {
     current = report; state.report = report?.id; drawList();
@@ -24,7 +23,7 @@ export async function render(root) {
     const pick = (key, label) => h("label", { class: "row" }, label, select(periods.map((p) => [p, month(p)]), state[key], { onchange: (e) => { state[key] = e.target.value; load(); } }));
     const what = () => ({ report_id: report.id, period_from: state.reportFrom, period_to: state.reportTo });
     const load = () => run(report.definition, result);
-    fill(view,
+    fill(view, h("section", { class: "panel stack" },
       h("div", { class: "row spread" }, h("div", { class: "row" }, h("h2", {}, report.name), fileName(report.definition.dataset)),
         h("div", { class: "row" }, h("button", { onclick: () => editor(report) }, icon("edit", 16), "Edit"),
           iconButton("copy", "Duplicate this report", () => editor({ name: `${report.name} copy`, definition: report.definition })),
@@ -32,7 +31,7 @@ export async function render(root) {
             async () => { await api("delete_report", { report_id: report.id }); state.report = null; render(root); }, true), "quiet square danger"))),
       h("div", { class: "row spread" }, h("div", { class: "row" }, pick("reportFrom", "From"), pick("reportTo", "to")),
         h("div", { class: "row" }, h("button", { title: "Add this report to History as it is now", onclick: (e) => busy(e.currentTarget, "Keeping…", async () => { await api("keep_report", what()); toast("Kept in History."); }) }, icon("keep", 16), "Keep a copy"),
-          saveButton([icon("save", 16), "Save to Excel"], "save_report_workbook", what, { class: "primary" }))),
+          saveButton([icon("save", 16), "Save to Excel"], "save_report_workbook", what, { class: "primary" })))),
       result);
     load();
   }
@@ -78,7 +77,7 @@ export async function render(root) {
     name.focus();
   }
 
-  fill(root, head("Reports", "Totals and lists from every uploaded month. What you save to Excel is also kept in History."), h("div", { class: "beside" }, list, view));
+  fill(root, head("Reports", "Totals and lists from every uploaded month. What you save to Excel is also kept in History.", h("button", { class: "primary", onclick: () => editor({ name: "", definition: blank() }) }, icon("plus", 17), "New report")), h("div", { class: "beside" }, list, view));
   open(current);
 }
 

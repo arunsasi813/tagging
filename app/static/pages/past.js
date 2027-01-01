@@ -3,8 +3,8 @@ import { amount, api, busy, count, errorNote, fileName, fill, h, head, icon, lin
 import { newNominals, ticked, uploadTabs } from "./upload.js";
 
 export async function render(root) {
-  fill(root, head("Upload files", "Add months you already tagged in Excel. Their tags are taken as they are and nothing is tagged again, so they become the history that suggestions and Compare work with."),
-    uploadTabs("past"), h("div", { class: "two" }, Object.keys(meta.datasets).map((file) => new Files(file).el)));
+  fill(root, head("Upload files", "Add months you already tagged in Excel. Their tags are taken as they are, and become the history that suggestions and Compare work with.", uploadTabs("past")),
+    h("div", { class: "two" }, Object.keys(meta.datasets).map((file) => new Files(file).el)));
 }
 
 /** All the past files chosen for BS or for Flown. One file can hold any number of months. */
@@ -16,8 +16,8 @@ class Files {
     const drop = h("label", { class: "drop",
       ondragover: (e) => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"),
       ondrop: (e) => { e.preventDefault(); drop.classList.remove("over"); this.take([...e.dataTransfer.files]); } },
-    input, icon("calendar", 28), h("b", {}, `Choose tagged ${name} files`), h("span", { class: "muted" }, "one or more; each can hold many months"));
-    this.el = h("section", { class: "panel stack", "data-file": file }, h("div", {}, fileName(file)),
+    input, icon("calendar", 40), h("b", {}, `Choose tagged ${name} files`), h("span", { class: "muted" }, "one or more; each can hold many months"));
+    this.el = h("section", { class: "panel past stack", "data-file": file }, h("div", {}, fileName(file)),
       h("p", { class: "small muted" }, `The same columns as the monthly file, plus ${tags}. Each line goes to the month of its GL date.`), drop, this.list);
   }
 

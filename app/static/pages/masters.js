@@ -1,5 +1,5 @@
 // The permanent tables: Mapping, Starts and Nominals. They stay until someone changes them and are used for every month.
-import { api, busy, choice, confirm, count, dialog, errorNote, fileName, fill, h, head, icon, iconButton, loadMeta, meta, note, saveButton, sendFile, state, table, tagsOf, toast, when } from "../ui.js";
+import { api, band, busy, choice, confirm, count, dialog, errorNote, fileName, fill, h, icon, iconButton, loadMeta, meta, note, saveButton, sendFile, state, table, tagsOf, toast, when } from "../ui.js";
 import { ruleDialog, ruleFileDialog, signs } from "./rules.js";
 
 const TABS = [["mapping", "Mapping"], ["starts", "Starts"], ["nominals", "Nominals"]];
@@ -14,8 +14,11 @@ export async function render(root) {
   const tab = state.master || "mapping", body = h("div", { class: "stack" });
   delete document.getElementById("main").dataset.file;
   const redraw = async () => { await loadMeta(); await render(root); };
-  fill(root, head("Masters", "Your permanent tables. They stay from month to month and are used for every upload, until you change them here."),
-    choice("Master", TABS, tab, (t) => { state.master = t; render(root); }), h("p", { class: "muted" }, ABOUT[tab]), body);
+  const rows = (file, role) => meta.steps[file].find((s) => s.role === role)?.rules || 0, { lists } = await api("get_nominals");
+  const sizes = { mapping: `${count(rows("bs", "mapping"))} rows for BS`, starts: `${count(rows("bs", "starts"))} rows for BS, ${count(rows("flown", "starts"))} for Flown`, nominals: `${count(lists.bs.length)} for BS, ${count(lists.flown.length)} for Flown` };
+  fill(root, band("yellow", "Masters", "Your permanent tables. They stay from month to month and are used for every upload, until you change them here."),
+    h("div", { class: "decks", role: "group", "aria-label": "Master" }, TABS.map(([key, name]) => h("button", { "aria-pressed": String(key === tab), "aria-label": name, onclick: () => { state.master = key; render(root); } }, h("b", {}, name), h("span", {}, sizes[key])))),
+    h("p", { class: "muted" }, ABOUT[tab]), body);
   await (tab === "nominals" ? nominals(body) : rules(body, tab, redraw));
 }
 
@@ -64,7 +67,7 @@ async function rules(body, role, redraw) {
 // ---------------------------------------------------------------- Nominals
 
 async function nominals(body) {
-  const { lists, only_in_mapping: unlisted } = await api("get_nominals"), reload = () => nominals(body);
+  const { lists, only_in_mapping: unlisted } = await api("get_nominals"), reload = () => { const size = document.querySelector(".decks button:last-child span"); return nominals(body).then(async () => { const now = (await api("get_nominals")).lists; if (size) size.textContent = `${count(now.bs.length)} for BS, ${count(now.flown.length)} for Flown`; }); };
   const all = Object.entries(lists).flatMap(([file, found]) => found.map((n) => ({ ...n, file }))).sort((a, b) => a.nominal.localeCompare(b.nominal));
   let file = state.nominalFile || "bs";
   const box = h("input", { placeholder: "For example 21010, or several with commas between", "aria-label": "Nominal to add", class: "grow" });

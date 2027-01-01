@@ -1,4 +1,5 @@
 // Shared helpers. Everything on screen is built with h(), which only ever inserts text as text.
+import { bandArt } from "./art.js";
 import { icon } from "./icons.js";
 export { icon };
 
@@ -133,8 +134,10 @@ export function toast(text, bad = false) {
 
 export const note = (kind, ...kids) => h("div", { class: `note ${kind}`, role: kind === "bad" ? "alert" : null }, ...kids);
 export const errorNote = (e) => note("bad", h("p", {}, e.message), e.details?.length ? h("ul", {}, e.details.map((d) => h("li", {}, d))) : null);
-export const head = (title, text, ...controls) => h("header", { class: "head" },
-  h("div", {}, h("h1", {}, title), text && h("p", { class: "muted" }, text)), h("div", { class: "row" }, ...controls));
+/** The band across the top of a page. It takes the colour of the file the page is about. */
+export const head = (title, text, ...controls) => band("", title, text, ...controls);
+export const band = (look, title, text, ...controls) => h("header", { class: `band ${look}` }, bandArt(look === "yellow" ? "tag" : "plane"),
+  h("div", { class: "title" }, h("h1", {}, title), text && h("p", {}, text)), controls.some(Boolean) && h("div", { class: "row" }, ...controls));
 export const empty = (...kids) => h("div", { class: "panel empty stack" }, ...kids);
 
 /** An icon-only button. The label is its name for screen readers and its tooltip. */

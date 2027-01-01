@@ -1,11 +1,11 @@
-import { api, applyTheme, busy, choice, confirm, count, fileName, fill, h, head, iconButton, loadMeta, meta, select, state, table, tagsOf, toast } from "../ui.js";
+import { api, applyTheme, band, busy, choice, confirm, count, fileName, fill, h, iconButton, loadMeta, meta, select, state, table, tagsOf, toast } from "../ui.js";
 
 const TABS = [["columns", "File columns"], ["tags", "Tag columns"], ["similar", "Grouping and suggestions"], ["folder", "Data folder"], ["look", "Appearance"], ["about", "About"]];
 let tab = "columns";
 
 export async function render(root) {
   const body = h("div", { class: "stack" });
-  fill(root, head("Settings"), h("div", {}, choice("Section", TABS, tab, (t) => { tab = t; render(root); })), body);
+  fill(root, band("slim", "Settings", null, choice("Section", TABS, tab, (t) => { tab = t; render(root); })), body);
   await { columns, tags, similar, folder, look, about }[tab](body);
 }
 
@@ -18,7 +18,7 @@ async function columns(body) {
     reload();
   };
   const name = h("input", { placeholder: "Column name as in the file", "aria-label": "New column name" }), dtype = select(types, "text", { "aria-label": "New column data type" });
-  fill(body, h("p", { class: "muted" }, "The columns read from both files, and the type each one is saved as. Use Text for codes, so 0012 keeps its zeros. Dates typed as text are read day first. Changing a type also converts the months already saved."),
+  fill(body, h("p", { class: "panel muted" }, "The columns read from both files, and the type each one is saved as. Use Text for codes, so 0012 keeps its zeros. Dates typed as text are read day first. Changing a type also converts the months already saved."),
     table([
       { name: "Column in the file", cell: (c) => h("input", { value: c.name, "aria-label": `Name of ${c.name}`, size: 28, onchange: save(c, (el) => ({ name: el.value })) }) },
       { name: "Data type", cell: (c) => select(types, c.dtype, { "aria-label": `Data type of ${c.name}`, onchange: save(c, (el) => ({ dtype: el.value })) }) },
@@ -31,7 +31,7 @@ async function columns(body) {
 }
 
 async function tags(body) {
-  fill(body, h("p", { class: "muted" }, "The columns added to each file. A line counts as tagged once every ticked column is filled in."),
+  fill(body, h("p", { class: "panel muted" }, "The columns added to each file. A line counts as tagged once every ticked column is filled in."),
     h("div", { class: "two" }, Object.keys(meta.datasets).map((file) => h("section", { class: "panel stack", "data-file": file }, h("div", {}, fileName(file)),
       tagsOf(file).map((t) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: Boolean(t.required), onchange: async (e) => {
         try { await api("set_tag_required", { key: t.key, required: e.target.checked }); toast(`${t.name} is now ${e.target.checked ? "needed on every line" : "optional"}.`); }

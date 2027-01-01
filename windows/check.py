@@ -161,7 +161,7 @@ def main(play):
     load_master(page, "Nominals", "Nominals.xlsx")
     ana.shot("nominals-master")
 
-    nav(page, "Upload files")
+    nav(page, "Upload")
     page.get_by_role("button", name="Past tagged data").click()
     page.get_by_text("Choose tagged Flown files").wait_for()
     for n, file in enumerate(("Flown", "BS")):
@@ -177,7 +177,7 @@ def main(play):
     print("compare:", " | ".join(" ".join(t.split()) for t in page.locator(".tile").all_inner_texts()), flush=True)
     ana.shot("compare")
 
-    nav(page, "Upload files")
+    nav(page, "Upload")
     page.get_by_text("Choose the Flown file").wait_for()
     page.get_by_label("Year").select_option("2026")
     page.get_by_label("Month").select_option("10")
