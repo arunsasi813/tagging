@@ -6,13 +6,23 @@ It is a Python program with its own window. The screens are HTML pages inside th
 
 ## Start it
 
+**Windows:** start `Month-end tagging.exe`. Nothing has to be installed. The newest one is made by the [Windows app](../../actions/workflows/windows.yml) workflow: open its latest run and download *Month-end tagging for Windows*.
+
+- Windows may warn about it the first time, because the file is not signed: choose **More info**, then **Run anyway**. If your company blocks unknown programs, IT has to allow it.
+- It uses Microsoft Edge WebView2, which Windows 11 and up-to-date Windows 10 already have. If it is missing, the app says so and tells you what to install.
+- If something goes wrong, the details are in `%APPDATA%\Month-end tagging\log.txt`.
+
+**The first start asks where to keep the data.** Choose a folder on your shared drive, for example `\\server\Finance\Tagging`. Everyone who uses the app chooses the same folder, and each PC remembers it. A folder that already has the app's data is opened; in a folder with other files, the app makes its own folder inside.
+
+**One person can use the folder at a time.** Anyone else sees who has it open and since when. If the network drops, nothing is half saved, and the app refuses to save if someone else has opened the folder in the meantime.
+
+<details><summary>Starting it from the source code instead (Windows, Mac or Linux)</summary>
+
 1. Install [Python 3.11 or newer](https://www.python.org/downloads/). On Windows, tick **Add python.exe to PATH**.
 2. Download this repository and unzip it.
 3. Windows: double-click `start.bat`. Mac or Linux: run `./start.sh`.
 
-The first start needs the internet to install a few packages, so it takes longer than later starts. The first start after an update can be slower too. A small black start-up window stays open behind the app; it closes by itself when you close the app.
-
-On Windows the window uses Microsoft Edge WebView2, which Windows 11 and up-to-date Windows 10 already have. If it is missing, the app says so and tells you what to install.
+The first start needs the internet to install a few packages, so it takes longer than later starts. The data is kept in a `data` folder next to the code until you choose another one in **Settings > Data folder**, or set `TAGGING_DATA_DIR`.
 
 To try it with made-up data, run this once and use the files it puts in `sample`:
 
@@ -21,6 +31,8 @@ To try it with made-up data, run this once and use the files it puts in `sample`
 ```
 
 On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
+
+</details>
 
 ## Each month
 
@@ -76,29 +88,21 @@ On Windows the command is `.venv\Scripts\python scripts\make_sample.py`.
 
 ## Where the data is
 
-Everything is in the `data` folder, which is not part of the repository. **To back it up, close the app and copy the whole folder.**
+Everything is in the data folder you chose. **To back it up or move it, close the app and copy the whole folder.** After a move, choose the new place in **Settings > Data folder**.
 
 ```
-data/
+Tagging/
   tagging.db                             steps, rules, nominals, report set-ups, settings
   periods/2026-11/
     Flown_20261201-091500-123.parquet    the lines of one upload, with their tags
     originals/                           every column and row of each file as uploaded
   generated/                             every report, tagged file and test run you made
-  ui.json                                what was last on screen
+  in_use_by.json                         who has the folder open now
 ```
 
 The Parquet files can be opened with Power BI, Python or any other tool that reads them. Do not change them while the app is open.
 
 Data from earlier versions is brought up to date by itself the first time you open it. Data from the first version is moved to Parquet. The old database stays in the folder as `tagging_before_parquet.db`, and the old Excel copies are put in `old Excel copies` next to each month.
-
-To keep the folder somewhere else, set `TAGGING_DATA_DIR` before starting. On Windows, add a line like this near the top of `start.bat`:
-
-```bat
-set TAGGING_DATA_DIR=D:\Finance\Tagging data
-```
-
-The app opens once per data folder. If it says it is already open, close the other window first.
 
 ## For developers
 
@@ -109,6 +113,8 @@ A page calls `api("tag_lines", {...})`, which goes through `window.pywebview.api
 | File | Holds |
 | --- | --- |
 | `app/__main__.py`, `app/desk.py`, `app/bridge.py`, `app/actions.py` | Starting up, the windows, the bridge, and everything the pages can ask for |
+| `app/folder.py` | Choosing, opening and holding the data folder |
+| `windows/` | Building the `.exe`, and checking it on Windows with its data on a network share |
 | `app/defaults.py` | Columns, tag columns, steps, settings and reports a new data folder starts with |
 | `app/store.py`, `app/query.py` | The Parquet files, and SQL over them with DuckDB |
 | `app/rules.py`, `app/patterns.py`, `app/tagging.py` | Steps and rules, `%` and `*` in texts, test run, rerun and tagging by hand |

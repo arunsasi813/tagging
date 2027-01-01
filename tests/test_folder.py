@@ -92,16 +92,17 @@ def test_a_crash_does_not_keep_the_folder_locked(pc, tmp_path):
     assert pc.ok("choose_folder")["ready"]
 
 
-def test_when_the_connection_drops(pc, tmp_path):
-    share, away = tmp_path / "share", tmp_path / "away"
+def test_when_the_connection_drops(pc, tmp_path, monkeypatch):
+    share = tmp_path / "share"
     pc.picks = share
     pc.ok("choose_folder")
     pc.load("flown", gl([{"Nominal": "4001"}]))
     selection = pc.select([2])
-    share.rename(away)
-    answer = pc.call("tag_lines", selection=selection, values={"t_tag": "X"})
-    assert "cannot be reached" in answer["error"]
-    away.rename(share)
+    with monkeypatch.context() as network:
+        network.setattr(db, "chosen", tmp_path / "not there" / "now")
+        network.setitem(folder._open, "path", tmp_path / "not there" / "now")
+        answer = pc.call("tag_lines", selection=selection, values={"t_tag": "X"})
+        assert "cannot be reached" in answer["error"]
     pc.ok("tag_lines", selection=selection, values={"t_tag": "X"})
 
     # while it was away, someone else opened the folder
