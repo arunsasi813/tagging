@@ -251,3 +251,51 @@ def test_a_rerun_writes_only_the_small_tag_file(app, tmp_path):
     assert len(list((tmp_path / "data").glob("periods/*/tags/*.parquet"))) == 1  # the one that counts
     store.forget()  # as after starting the app again
     assert app.tags() == ["T2", "T2", None]
+
+
+# ---------------------------------------------------------------- uploading, and then running the steps
+
+def test_an_upload_runs_no_steps(app):
+    app.rule("flown", "Starts", {"c_description": "FEE%"}, {"t_tag": "Fee"})
+    saved = app.load("flown", gl([{"Nominal": "4001", "Description": "FEE"}]), run=False)
+    assert (saved["lines"], saved["to_tag"], app.tags()) == (1, 1, [None])
+    done = app.ok("auto_tag", dataset="flown", period="2026-11")
+    assert (done["filled"], done["to_tag"], done["steps"], app.tags()) == (1, 0, [{"name": "Starts", "lines": 1}], ["Fee"])
+    assert app.ok("auto_tag", dataset="flown", period="2026-11")["filled"] == 0  # a second time there is nothing left to do
+    assert "Starts: 1 line got a tag" in app.ok("periods")["activity"][1]["text"]
+
+
+def test_running_the_steps_fills_blanks_and_changes_nothing_that_is_there(app):
+    app.rule("bs", "Mapping", {"c_nominal": "2101"}, {"t_account": "Old", "t_primary_tag": "Old"})
+    app.load("bs", gl([{"Nominal": "2101", "Description": "A"}, {"Nominal": "2101", "Description": "B"}, {"Nominal": "1301", "Description": "C"}]), run=False)
+    app.by_hand([2], "bs", t_primary_tag="Mine")
+    app.ok("auto_tag", dataset="bs", period="2026-11")
+    assert app.tags("bs", "t_account", "t_primary_tag") == [("Old", "Mine"), ("Old", "Old"), (None, None)]
+    # The master changes: what the steps gave before stays too, only blanks are filled. Changing those is for Test run and Rerun.
+    rule, = app.ok("get_rules", step_id=app.step("bs", "Mapping"))
+    app.ok("save_rule", step_id=app.step("bs", "Mapping"), rule_id=rule["id"], match={"c_nominal": "2101"}, tags={"t_account": "New", "t_secondary_tag": "New"})
+    app.rule("bs", "Mapping", {"c_nominal": "1301"}, {"t_account": "New"})
+    assert app.ok("auto_tag", dataset="bs", period="2026-11")["filled"] == 3
+    assert app.tags("bs", "t_account", "t_primary_tag", "t_secondary_tag") == [("Old", "Mine", "New"), ("Old", "Old", "New"), ("New", None, None)]
+    assert app.ok("test_run", dataset="bs", period="2026-11")["counts"] == {"new": 0, "changed": 2, "removed": 1, "kept": 0}
+
+
+def test_only_the_chosen_steps_run(app, conditions):
+    app.rule("bs", "Mapping", {"c_nominal": "1"}, {"t_account": "Map"})
+    app.rule("bs", "Starts", {"c_description": "FEE%"}, {"t_primary_tag": "Fee"})
+    case(app, conditions, where(("c_description", "contains", "fee")), t_primary_tag="Case", t_secondary_tag="Case")
+    app.load("bs", gl([{"Nominal": "1", "Description": "FEE"}]), run=False)
+    run = lambda *steps: [s["lines"] for s in app.ok("auto_tag", dataset="bs", period="2026-11", steps=list(steps))["steps"]]
+    assert run(app.step("bs", "Mapping")) == [1] and app.tags("bs", "t_account", "t_primary_tag") == [("Map", None)]
+    assert run(conditions, app.step("bs", "Starts")) == [1, 1]  # in the order of the steps, not of the list
+    assert app.tags("bs", "t_primary_tag", "t_secondary_tag", "tagged_by") == [("Fee", "Case", "Mapping + Starts + Big ones")]
+    assert "at least one step" in app.fails("auto_tag", dataset="bs", period="2026-11", steps=[])
+    assert "steps have changed" in app.fails("auto_tag", dataset="bs", period="2026-11", steps=[app.step("flown", "Starts")])
+
+
+def test_a_step_that_runs_later_sees_the_tags_that_are_there(app, conditions):
+    case(app, conditions, where(("t_primary_tag", "equals", "mine")), t_secondary_tag="Seen")
+    app.load("bs", gl([{"Nominal": "1", "Description": "X"}]), run=False)
+    app.by_hand([2], "bs", t_primary_tag="Mine")
+    app.ok("auto_tag", dataset="bs", period="2026-11")
+    assert app.tags("bs", "t_primary_tag", "t_secondary_tag") == [("Mine", "Seen")]

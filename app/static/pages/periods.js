@@ -1,4 +1,5 @@
 import { flightPath } from "../art.js";
+import { autoTagButton } from "../autotag.js";
 import { amount, api, confirm, count, empty, fileName, fill, h, head, icon, iconButton, lines, loadMeta, meta, month, saveButton, splitBar, state, table, toast, when } from "../ui.js";
 
 const go = (page, file, period) => () => { state.file = file; state.period = period; location.hash = `#/${page}`; };
@@ -21,9 +22,9 @@ export async function render(root) {
       h("ol", { class: "start" },
         h("li", {}, h("b", {}, "Fill your masters once."), " Mapping, Starts and Nominals stay in the app and are used for every month."),
         h("li", {}, h("b", {}, "Add past data you already tagged."), " The app learns suggestions from it, and you can compare the system with it."),
-        h("li", {}, h("b", {}, "Upload the month's BS and Flown files."), " The app tags what it can and leaves you the rest.")),
+        h("li", {}, h("b", {}, "Upload the month's BS and Flown files."), " Then press Run auto tag: the app tags what it can and leaves you the rest.")),
       h("div", { class: "row" }, h("a", { class: "button primary", href: "#/masters" }, icon("masters"), "Open Masters"), h("a", { class: "button", href: "#/past" }, icon("calendar"), "Add past data"), h("a", { class: "button", href: "#/upload" }, icon("upload"), "Upload files"))),
-    latest && h("div", { class: "passes" }, files.map((file) => latest.files[file] ? pass(latest.period, file, latest.files[file], remove(latest.period, file, latest.files[file])) : h("section", { class: "pass missing", "data-file": file },
+    latest && h("div", { class: "passes" }, files.map((file) => latest.files[file] ? pass(latest.period, file, latest.files[file], remove(latest.period, file, latest.files[file]), () => render(root)) : h("section", { class: "pass missing", "data-file": file },
       h("div", { class: "trip" }, h("div", { class: "big" }, meta.datasets[file]), h("p", {}, `The file for ${month(latest.period)} has not been uploaded yet.`),
         h("div", { style: "margin-top:12px" }, h("button", { class: "primary", onclick: upload(latest.period) }, icon("upload"), `Upload ${meta.datasets[file]}`)))))),
     latest && h("div", { class: "beside-wide" },
@@ -44,7 +45,7 @@ export async function render(root) {
 }
 
 /** One file of the latest month as a boarding pass: how far it is, and on the stub what to do next. */
-function pass(period, file, f, remove) {
+function pass(period, file, f, remove, redraw) {
   const figures = [["auto", "Automatic", f.auto], ["person", "By hand", f.person], ["open", "Left", f.to_tag]];
   return h("section", { class: "pass", "data-file": file, "aria-label": meta.datasets[file] },
     h("div", { class: "trip" },
@@ -56,8 +57,11 @@ function pass(period, file, f, remove) {
       h("div", { class: "from", title: f.filename }, `${f.filename}, ${when(f.uploaded_at)}`)),
     h("div", { class: "stub" },
       h("div", { class: `left-to-do big ${f.to_tag >= 100000 ? "longer" : f.to_tag >= 10000 ? "long" : ""}` }, f.to_tag ? count(f.to_tag) : "Done", h("small", {}, f.to_tag ? `of ${lines(f.lines)} left to tag` : `all ${lines(f.lines)} are tagged`)),
-      h("button", { class: "primary", onclick: go("lines", file, period) }, icon("tag", 17), f.to_tag ? "Tag lines" : "View lines"),
+      // Nothing tagged by the steps yet: running them is what comes first.
+      f.to_tag > 0 && !f.auto && autoTagButton(file, period, redraw, { class: "primary" }),
+      h("button", { class: f.to_tag && !f.auto ? "" : "primary", onclick: go("lines", file, period) }, icon("tag", 17), f.to_tag ? "Tag lines" : "View lines"),
+      f.to_tag > 0 && f.auto > 0 && autoTagButton(file, period, redraw),
       saveButton([icon("save", 17), "Save to Excel"], "save_tagged", { period, dataset: file }),
-      h("button", { onclick: go("testrun", file, period) }, icon("test", 17), "Test run"),
+      !f.to_tag && h("button", { onclick: go("testrun", file, period) }, icon("test", 17), "Test run"),
       h("div", { class: "barcode", "aria-hidden": "true" })));
 }

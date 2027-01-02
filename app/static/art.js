@@ -63,7 +63,8 @@ export function flightPath({ auto, person, to_tag: open }, label) {
     rest.setAttribute("d", t < 1 ? piece(t, 1) : "");
     done.setAttribute("d", first > .002 ? piece(0, first) : "");
     hand.setAttribute("d", t > turn + .002 ? piece(turn, t) : "");
-    const p = mix(FROM, OVER, t), q = mix(OVER, TO, t), [x, y] = mix(p, q, t);
+    const at = Math.max(t, .09);  // at the very start it has just taken off, clear of the words below
+    const p = mix(FROM, OVER, at), q = mix(OVER, TO, at), [x, y] = mix(p, q, at);
     plane.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${(Math.atan2(q[1] - p[1], q[0] - p[0]) * 180 / Math.PI).toFixed(1)}) scale(.66)`);
   }
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) draw(stop);

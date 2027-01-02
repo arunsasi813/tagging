@@ -1,4 +1,5 @@
 import { amount, api, band, busy, choice, confirm, count, describeFilter, dialog, empty, fieldsOf, fileChoice, fill, filterEditor, h, head, icon, iconButton, isNumber, lines, meta, month, noPeriods, percentBadge, periodChoice, picked as handed, show, state, tagInputs, tagPills, tagsOf, toast, pill } from "../ui.js";
+import { autoTagButton } from "../autotag.js";
 import { ruleDialog } from "./rules.js";
 
 const START = ["c_nominal", "c_sub_nominal", "c_analysis_key", "c_description", "c_accounted_value_sum", "c_currency", "c_gl_date", "c_journal_name", "c_customer_supplier_name", "tagged_by"];
@@ -276,7 +277,7 @@ export async function render(root) {
   }
   async function makeRule(first) {
     const line = first?.row_no ? first : (await api("lines", { dataset: file, period, filters: [{ col: "row_no", op: "equals", value: String(first.ids[0]) }], size: 1 })).rows[0];
-    ruleDialog({ file, line, match: line, tags: inputs.values(), suggestions, onsaved: () => toast(`Rule saved. Open Test run to use it on ${month(period)}.`) });
+    ruleDialog({ file, line, match: line, tags: inputs.values(), suggestions, onsaved: () => toast("Rule saved. Press Run auto tag to use it on what is still blank.") });
   }
   /** Lines were tagged in the search window (Desk.lines_changed). */
   window.linesChanged = (dataset) => { if (dataset === file) { refreshTags(); load({ page: view.page, keep: true }); } };
@@ -295,6 +296,7 @@ export async function render(root) {
       (close) => h("button", { class: "primary", onclick: () => { state[columnsKey] = boxes.filter(([, b]) => b.checked).map(([k]) => k); close(); draw(); } }, "Show these"));
   }
 
-  fill(root, band("slim", "Tag lines", null, files, periods, h("button", { onclick: () => openSearch("") }, icon("search", 17), "Search lines")), body);
+  fill(root, band("slim", "Tag lines", null, files, periods, h("button", { onclick: () => openSearch("") }, icon("search", 17), "Search lines"),
+    autoTagButton(file, period, async () => { api("lines_changed", { dataset: file, window: "search" }); await Promise.all([refreshTags(), load({ keep: true })]); }, { class: "primary" })), body);
   await Promise.all([refreshTags(), load()]);
 }

@@ -8,7 +8,7 @@ const KINDS = {
 export async function render(root) {
   const redraw = () => render(root);
   const files = fileChoice(redraw), periods = periodChoice(redraw);
-  const top = head("Test run", "See what today's steps and rules would change in a month that is already uploaded. A test run saves nothing.", files, periods);
+  const top = head("Test run", "See what today's steps and rules would change in a month, also where the steps already gave a tag. A test run saves nothing.", files, periods);
   if (!periods) return fill(root, top, noPeriods());
   const file = state.file, period = state.period, what = () => ({ period, dataset: file, overwrite: overwrite.checked }), title = `${meta.datasets[file]} for ${month(period)}`;
   const result = h("div", { class: "stack" });

@@ -1,3 +1,4 @@
+import { autoTagButton } from "../autotag.js";
 import { caseDialog, caseSummary, countedEditor } from "../cases.js";
 import { api, busy, confirm, count, describeFilter, dialog, empty, errorNote, fieldsOf, fileChoice, fileName, fill, filterEditor, h, head, icon, iconButton, loadMeta, meta, saveButton, select, sendFile, sortable, state, table, tagInputs, tagsOf, toast } from "../ui.js";
 
@@ -28,7 +29,7 @@ export async function render(root) {
 
   sortable(list, reorder, true);
 
-  fill(root, head("Auto tagging", "Every line goes through these steps in order. Each step only fills in tags that the ones before it left blank. Drag a step to move it.", files), list, view);
+  fill(root, head("Auto tagging", "Every line goes through these steps in order. Each step only fills in tags that the ones before it left blank. Drag a step to move it.", files, autoTagButton(file, state.period, null, { class: "primary" })), list, view);
   if (!current) return fill(view, empty(h("p", {}, "There are no steps. Add one to start tagging automatically.")));
   await showStep(view, file, current, redraw);
 }
@@ -69,7 +70,7 @@ async function showStep(view, file, step, redraw) {
       rules.length > 0 && saveButton("Save rules to Excel", "save_rules_workbook", { step_id: step.id, template: false })),
     step.columns.some((c) => c.op === "pattern") && signs(),
     list,
-    h("p", { class: "muted small" }, "When several rules of a step fit a line, the one with the most letters wins, then the one with the most columns filled in. Codes match with or without leading zeros, so a Sub that Excel turned from 00000 into 0 still works. New rules are used on the next upload. For a month already uploaded, use Test run."));
+    h("p", { class: "muted small" }, "When several rules of a step fit a line, the one with the most letters wins, then the one with the most columns filled in. Codes match with or without leading zeros, so a Sub that Excel turned from 00000 into 0 still works. New rules are used the next time you press Run auto tag. To see first what they change, also on lines that are tagged already, use Test run."));
 }
 
 /** A step with conditions: its cases from top to bottom, each with its own conditions and tags. */
@@ -91,7 +92,7 @@ function showCases(view, file, step, rules, suggestions, top, redraw) {
   const add = h("button", { class: "primary", "data-first-case": rules.length ? null : "", onclick: () => edit({}) }, icon("plus", 16), "Add a case");
   fill(view, top, rules.length ? [list, h("div", {}, add)] : empty(h("h2", {}, "What should this step look for?"),
     h("p", {}, "A case is one or more conditions on any columns, and the tags to give when they hold. Add as many cases as you need."), h("div", { class: "row" }, add)),
-  h("p", { class: "muted small" }, "Cases are tried from top to bottom. When more than one fits a line, a tag given by a higher case stays and lower ones only fill what is still blank. New cases are used on the next upload. For a month already uploaded, use Test run."));
+  h("p", { class: "muted small" }, "Cases are tried from top to bottom. When more than one fits a line, a tag given by a higher case stays and lower ones only fill what is still blank. New cases are used the next time you press Run auto tag. To see first what they change, also on lines that are tagged already, use Test run."));
 }
 
 /** Add or change a step: its name, what kind it is, the columns its rules compare, and which lines it looks at. */

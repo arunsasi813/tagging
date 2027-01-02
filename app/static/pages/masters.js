@@ -16,7 +16,7 @@ export async function render(root) {
   const redraw = async () => { await loadMeta(); await render(root); };
   const rows = (file, role) => meta.steps[file].find((s) => s.role === role)?.rules || 0, { lists } = await api("get_nominals");
   const sizes = { mapping: `${count(rows("bs", "mapping"))} rows for BS`, starts: `${count(rows("bs", "starts"))} rows for BS, ${count(rows("flown", "starts"))} for Flown`, nominals: `${count(lists.bs.length)} for BS, ${count(lists.flown.length)} for Flown` };
-  fill(root, band("yellow", "Masters", "Your permanent tables. They stay from month to month and are used for every upload, until you change them here."),
+  fill(root, band("yellow", "Masters", "Your permanent tables. They stay from month to month and are used every time you run auto tag, until you change them here."),
     h("div", { class: "decks", role: "group", "aria-label": "Master" }, TABS.map(([key, name]) => h("button", { "aria-pressed": String(key === tab), "aria-label": name, onclick: () => { state.master = key; render(root); } }, h("b", {}, name), h("span", {}, sizes[key])))),
     h("p", { class: "muted" }, ABOUT[tab]), body);
   await (tab === "nominals" ? nominals(body) : rules(body, tab, redraw));
@@ -61,7 +61,7 @@ async function rules(body, role, redraw) {
       saveButton("Save template", "save_rules_workbook", { step_id: main.id, template: true }),
       all.length > 0 && saveButton("Save to Excel", "save_rules_workbook", { step_id: main.id, template: false })),
     role === "starts" && signs(), list,
-    h("p", { class: "muted small" }, newest ? `${count(all.length)} rows, last changed ${when(newest)}. ` : "", "A change is used from the next upload on. For a month that is already uploaded, open Test run."));
+    h("p", { class: "muted small" }, newest ? `${count(all.length)} rows, last changed ${when(newest)}. ` : "", "A change is used the next time you press Run auto tag. To see what it would change on lines that are tagged already, open Test run."));
 }
 
 // ---------------------------------------------------------------- Nominals

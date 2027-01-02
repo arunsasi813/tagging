@@ -42,6 +42,7 @@ const PATHS = {
   grip: '<circle cx="9" cy="12" r="1" /> <circle cx="9" cy="5" r="1" /> <circle cx="9" cy="19" r="1" /> <circle cx="15" cy="12" r="1" /> <circle cx="15" cy="5" r="1" /> <circle cx="15" cy="19" r="1" />',
   conditions: '<path d="M2 5h20" /> <path d="M6 12h12" /> <path d="M9 19h6" />',
   window: '<rect x="2" y="4" width="20" height="16" rx="2" /> <path d="M14 4v4" /> <path d="M18 4v4" /> <path d="M2 8h20" />',
+  run: '<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />',
 };
 
 /** A line icon in the colour of the text around it. Icons are decoration; the button or link names the action. */

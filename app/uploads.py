@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pyarrow as pa
 
-from . import db, rules, settings, store, tagging
+from . import db, rules, settings, store
 from .db import UserError, source_key
 from .defaults import DATASETS, GL_DATE, NOMINAL, STARTS_FLOWN_TAG, VALUE
 from .values import convert, norm_code, norm_header, to_text
@@ -202,7 +202,7 @@ def _settle_nominals(con, dataset, checked, add_nominals, one_off_nominals):
 
 
 def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_blank_nominal, replace):
-    """Import a checked file, run the auto tagging steps, and make it the period's live data."""
+    """Import a checked file and make it the period's live data. The auto tagging steps are run when the person asks for it."""
     db.check_period(period)
     _, filename = staged_file(token)
     checked, parsed = _examine(con, token, dataset)
@@ -216,7 +216,7 @@ def commit(con, token, dataset, period, add_nominals, one_off_nominals, skip_bla
     lines, row_nos = _pick(con, dataset, parsed, chosen)
     columns, tag_keys = db.upload_columns(con), [t["key"] for t in db.tag_columns(con, dataset)]
     carried, lost = _carry_over(old, columns, tag_keys, lines) if old else (0, 0)
-    table = tagging.run_steps(con, dataset, store.build(row_nos, lines, columns, tag_keys)).table
+    table = store.build(row_nos, lines, columns, tag_keys)
     original = store.new_path(DATASETS[dataset], period, "originals/")
     store.write(db.data_dir() / original, _as_uploaded(parsed.table, filename))
     _go_live(con, dataset, period, filename, original, table, old)

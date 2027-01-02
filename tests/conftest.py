@@ -84,11 +84,13 @@ class App:
     def check(self, dataset, content):
         return self.ok("check_upload", token=self.send(content), dataset=dataset)
 
-    def load(self, dataset, content, period="2026-11", **options):
+    def load(self, dataset, content, period="2026-11", run=True, **options):
+        """Upload a file and run the auto tagging steps on it, unless `run` is off."""
         checked = self.check(dataset, content)
         new = [n["nominal"] for n in checked["nominals"]["new"]]
-        return self.ok("commit_upload", token=checked["token"], **{
+        saved = self.ok("commit_upload", token=checked["token"], **{
             "dataset": dataset, "period": period, "add_nominals": new, "skip_blank_nominal": True} | options)
+        return saved | self.ok("auto_tag", dataset=dataset, period=period) if run else saved
 
     def step(self, dataset, name):
         steps = {s["name"]: s["id"] for s in self.ok("meta")["steps"][dataset]}

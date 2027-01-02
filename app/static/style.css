@@ -373,6 +373,12 @@ dialog.roomy { width: min(820px, calc(100vw - 32px)); }
 .signs { display: flex; flex-wrap: wrap; gap: 7px 20px; color: var(--muted); }
 code { font: 13px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; background: var(--field); color: var(--ink); border-radius: 7px; padding: 2px 8px; }
 
+.run-steps { display: grid; gap: 8px; }
+.run-steps label { display: flex; align-items: center; gap: 13px; background: var(--field); border-radius: 16px; padding: 12px 16px; cursor: pointer; font-weight: 640; }
+.run-steps label:has(input:checked) { background: var(--soft); }
+.run-steps .off { opacity: .6; cursor: default; }
+.run-steps .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 /* ---------------------------------------------------------------- reports: a list beside what it opens */
 .beside { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 22px; align-items: start; }
 .list { display: grid; gap: 3px; background: var(--sheet); border-radius: 24px; padding: 12px; box-shadow: var(--lift); }

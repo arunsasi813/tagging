@@ -513,6 +513,17 @@ def save_test_run(period: str, dataset: str, overwrite: bool = False):
 
 
 @action
+def auto_tag(dataset: str, period: str, steps: list[int] | None = None):
+    """Run the auto tagging steps on a month, all of them or the chosen ones. Only what is still blank is filled in."""
+    with db.transaction() as con:
+        result = tagging.auto_tag(con, db.active_batch(con, dataset, period), steps)
+        names = ", ".join(s["name"] for s in result["steps"])
+        db.log(con, f"Auto tagging of {defaults.DATASETS[dataset]} for {period} with {names}: {db.plural(result['filled'], 'line')} got a tag")
+    with db.connect() as con:
+        return result | _counts_of(con, db.active_batch(con, dataset, period))
+
+
+@action
 def rerun(period: str, dataset: str, overwrite: bool = False):
     with db.transaction() as con:
         batch = db.active_batch(con, dataset, period)

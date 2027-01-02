@@ -45,9 +45,10 @@ A past file has the same columns as the monthly file, plus the tag columns: TAG 
 
 | Page | What you do there |
 | --- | --- |
-| Upload | Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the master. |
+| Upload | Pick the month and load the BS and Flown files. Each is checked first; new nominals are listed so you can add them to the master. Uploading does not tag anything yet. |
+| **Run auto tag** | Press this button after the upload, or any time later: on the Upload, Overview, Tag lines and Auto tagging pages. Tick the steps to run (Mapping, Starts, your own). They fill in what is still blank; tags that are already there stay as they are. |
 | Tag lines | Tag what the system left. Work line by line or in groups, and accept suggestions. The magnifying glass opens the search window: see below. |
-| Test run | After changing a master, see what it would change in one month. It is view only. **Rerun** applies it to the whole month. |
+| Test run | After changing a master, see what it would change in one month, also on lines the steps tagged before. It is view only. **Rerun** applies it to the whole month. |
 | Compare | See how accurate the system is, for one or more months. It never changes anything. |
 | Overview, Reports | Save the tagged file (upload columns plus the tag columns) or any report to Excel. |
 | History | Every report, comparison and file you generated, and every upload, kept as it was at the time. |
@@ -104,6 +105,8 @@ A past file has the same columns as the monthly file, plus the tag columns: TAG 
 
 With a long history the app does not compare a line with everything ever tagged. An index finds the likely matches by their words, and those are compared letter by letter. Held against comparing everything, on a made-up history of 3 million lines, it gave the same tags for more than 99% of lines.
 
+**Run auto tag and Rerun** are not the same. *Run auto tag* only fills in blanks. *Rerun*, on the Test run page, works out the whole month again with today's rules, so a tag that a step gave earlier can change or disappear.
+
 **Tags set by a person** (typed or accepted) are never changed by the steps unless you tick the box on Test run. Tags already in an uploaded file are treated the same way.
 
 **Uploading a month again** replaces it. Tags set by a person are carried over to lines that are exactly the same. The earlier upload stays in History.
@@ -116,7 +119,7 @@ Everything is in the data folder you chose. **To back it up or move it, close th
 Tagging/
   tagging.db                             steps, rules, nominals, report set-ups, settings
   periods/2026-11/
-    Flown_20261201-091500-123.parquet    the lines of one upload, with the tags they got at the upload
+    Flown_20261201-091500-123.parquet    the lines of one upload, with the tags that were in it
     tags/                                the tags as they are now, once any was changed (same row_no)
     originals/                           every column and row of each file as uploaded
   generated/                             every report, tagged file and test run you made

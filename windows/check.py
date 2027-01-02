@@ -186,7 +186,16 @@ def main(play):
         page.locator(".drop input").first.set_input_files(SAMPLE / f"{file} 2026-10.xlsx")
         page.get_by_role("button", name="Import").click()
         page.get_by_text("lines saved for Oct 2026").nth(n).wait_for()
-        print(f"{file}: checked, imported and tagged on the share in {time.time() - began:.1f} s", flush=True)
+        print(f"{file}: checked and imported on the share in {time.time() - began:.1f} s", flush=True)
+        card = page.locator(f"section[data-file={file.lower()}]")
+        card.get_by_role("button", name="Run auto tag").click()
+        began = time.time()
+        page.locator("dialog").get_by_role("button", name="Run auto tag").click()
+        page.get_by_text("got a tag").first.wait_for()
+        print(f"{file}: steps run on the share in {time.time() - began:.1f} s:", " | ".join(page.locator("dialog .facts").inner_text().split("\n")), flush=True)
+        if n == 0:
+            ana.shot("auto-tagged")
+        page.locator("dialog").get_by_role("button", name="Close").click()
     ana.shot("uploaded")
 
     nav(page, "Tag lines")

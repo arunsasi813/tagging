@@ -1,3 +1,4 @@
+import { autoTagButton } from "../autotag.js";
 import { amount, api, busy, choice, count, errorNote, fileName, fill, h, head, icon, iconButton, lines, loadMeta, meta, month, note, select, sendFile, splitBar, state, table } from "../ui.js";
 
 const NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -22,7 +23,7 @@ export async function render(root) {
     cards.forEach((c) => c.draw());
   }
   drawPeriod();
-  fill(root, head("Upload files", "Each file is checked before anything is saved, then tagged with your masters: first Mapping, then Starts.", uploadTabs("month"), picker),
+  fill(root, head("Upload files", "Each file is checked before anything is saved. Afterwards, Run auto tag fills in the tags with your masters and steps.", uploadTabs("month"), picker),
     h("div", { class: "two" }, cards.map((c) => c.el)), mastersLine());
 }
 
@@ -35,8 +36,8 @@ function mastersLine() {
   const mapping = rows("bs", "mapping"), starts = rows("bs", "starts") + rows("flown", "starts"), missing = [!mapping && "Mapping", !starts && "Starts"].filter(Boolean);
   const open = h("button", { class: "little", onclick: () => { state.master = mapping ? "starts" : "mapping"; location.hash = "#/masters"; } }, icon("masters", 15), "Open Masters");
   return missing.length
-    ? note("warn", h("div", { class: "row spread" }, h("span", {}, `The ${missing.join(" and ")} ${missing.length > 1 ? "masters are" : "master is"} still empty. Fill ${missing.length > 1 ? "them" : "it"} once first, so lines are tagged as they come in.`), open))
-    : h("div", { class: "row small muted" }, icon("check", 15), `Uses your masters: Mapping (${count(mapping)} rows) and Starts (${count(starts)} rows). You do not need to load them again.`, open);
+    ? note("warn", h("div", { class: "row spread" }, h("span", {}, `The ${missing.join(" and ")} ${missing.length > 1 ? "masters are" : "master is"} still empty. Fill ${missing.length > 1 ? "them" : "it"} once first, so that Run auto tag has something to work with.`), open))
+    : h("div", { class: "row small muted" }, icon("check", 15), `Run auto tag uses your masters: Mapping (${count(mapping)} rows) and Starts (${count(starts)} rows). You do not need to load them again.`, open);
 }
 
 /** New nominals in a file, with a tick for each one that goes on the file's list. */
@@ -114,7 +115,7 @@ class Card {
       r.missing.length > 0 && note("warn", `Not in the file, so left blank: ${r.missing.join(", ")}.`),
       r.extra.length > 0 && note("warn", `Not on your column list, so not saved: ${r.extra.join(", ")}. Add them in Settings to keep them.`),
       r.duplicates.length > 0 && note("warn", `More than one column is called ${r.duplicates.join(", ")}. The first one is used.`),
-      r.tags_in_file.length > 0 && note("", `The file already has ${r.tags_in_file.join(", ")}. Those tags are kept, and the steps fill in the rest. Test run shows where the rules disagree.`),
+      r.tags_in_file.length > 0 && note("", `The file already has ${r.tags_in_file.join(", ")}. Those tags are kept. Run auto tag fills in the rest, and Test run shows where the rules disagree.`),
       blank.lines > 0 && h("label", { class: "check note warn" },
         h("input", { type: "checkbox", checked: this.skipBlank, onchange: (e) => { this.skipBlank = e.target.checked; this.draw(); } }),
         h("span", {}, `Leave out ${lines(blank.lines)} with no nominal, usually a total row (row ${blank.rows.join(", ")}${blank.lines > blank.rows.length ? "…" : ""}, accounted value ${amount(blank.value)})`)),
@@ -145,11 +146,14 @@ class Card {
     const s = this.saved, left = s.to_tag;
     const open = (page) => () => { state.file = this.file; state.period = s.period; location.hash = `#/${page}`; };
     return [note("good", h("h3", {}, `${lines(s.lines)} saved for ${month(s.period)}`)), splitBar(s),
-      h("dl", { class: "facts" }, [...s.by.map((b) => [`Tagged by ${b.name}`, count(b.lines)]), ["Still to tag", count(left)],
+      h("dl", { class: "facts" }, [["With tags", count(s.auto + s.person)], ["Still to tag", count(left)],
         ...(s.left_out ? [["Left out, no nominal", count(s.left_out)]] : []),
         ...(s.carried || s.not_carried ? [["Hand-made tags carried over", count(s.carried)], ["Hand-made tags on lines no longer in the file", count(s.not_carried)]] : []),
       ].map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-      h("div", { class: "row" }, h("button", { class: "primary", onclick: open("lines") }, left ? `Tag ${lines(left)}` : "View lines"),
+      h("div", { class: "row" }, left > 0 && autoTagButton(this.file, s.period, async () => {
+        const now = (await api("periods")).periods.find((p) => p.period === s.period).files[this.file];
+        Object.assign(s, now, { ran: true }); this.draw(); }, { class: s.ran ? "" : "primary" }),
+        h("button", { class: left > 0 && !s.ran ? "" : "primary", onclick: open("lines") }, left ? "Tag lines" : "View lines"),
         h("button", { class: "quiet", onclick: () => this.restart() }, "Upload again"))];
   }
 }

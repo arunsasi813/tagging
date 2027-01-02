@@ -25,6 +25,7 @@ class Outcome:
     kind: dict = field(default_factory=dict)     # {tag: what that means, a place in KINDS}
     rule: dict = field(default_factory=dict)     # {tag: which rule gave it, a place in labels; -1 is none}
     labels: list = field(default_factory=list)   # the rules, as people see them
+    sources: list = field(default_factory=list)  # the step each of those rules is in
 
     def changed(self):
         return any(((k != 0) & (k != WAS_KEPT)).any() for k in self.kind.values())
@@ -64,15 +65,17 @@ def _only(array, mask):
     return pc.if_else(pa.array(mask), array, None)
 
 
-def run_steps(con, dataset, table, overwrite=False):
+def run_steps(con, dataset, table, overwrite=False, only_blank=False, chosen=None):
     """Work out every tag again from the steps, in order. Returns an Outcome; saves nothing.
 
     A later step only fills what earlier steps left blank. The test run and the rerun both use this,
-    so a rerun does exactly what the test run showed.
+    so a rerun does exactly what the test run showed. With `only_blank` every tag that is there stays.
+    `chosen` limits it to the steps with these ids.
     """
     n, steps, tags = table.num_rows, rules.load_steps(con, dataset), [t["key"] for t in db.tag_columns(con, dataset)]
+    steps = [s for s in steps if chosen is None or s.id in chosen]
     old, source = {t: _plain(table, t) for t in tags}, {t: _plain(table, source_key(t)) for t in tags}
-    is_kept = {t: _one_of(source[t], KEPT) for t in tags}
+    is_kept = {t: pc.is_valid(old[t]).to_numpy(zero_copy_only=False) if only_blank else _one_of(source[t], KEPT) for t in tags}
     kept = {t: _only(old[t], is_kept[t]) for t in tags}
     given = {t: np.full(n, -1) for t in tags}                          # which rule gave it, counted over all steps
     labels, sources, gives = [], [], {t: [] for t in tags}             # of each of those rules
@@ -99,7 +102,7 @@ def run_steps(con, dataset, table, overwrite=False):
                     free = has & (given[t][at] < 0)
                     given[t][at[free]] = rule[free]
 
-    outcome = Outcome(table, old=old, rule=given, labels=labels)
+    outcome = Outcome(table, old=old, rule=given, labels=labels, sources=sources)
     for t in tags:
         new, ruled = _take(gives[t], given[t]), given[t] >= 0
         new_source = _take(sources, given[t])
@@ -149,6 +152,29 @@ def _with_fresh_tags(step, sql, lines, tags, now, needed):
         yield found
         if step.kind == "conditions":
             refresh()
+
+
+def auto_tag(con, batch, chosen=None):
+    """Run the steps on what is still blank. Tags that are there stay, whoever gave them.
+
+    Returns how many lines got a tag, and how many from each step.
+    """
+    steps = {s["id"]: s["name"] for s in rules.list_steps(con, batch["dataset"]) if s["on"]}
+    chosen = list(steps) if chosen is None else chosen
+    if not set(chosen) <= set(steps):
+        raise UserError("The steps have changed. Open the page again.")
+    if not chosen:
+        raise UserError("Choose at least one step to run.")
+    outcome = run_steps(con, batch["dataset"], store.load(batch), only_blank=True, chosen=set(chosen))
+    if outcome.changed():
+        store.save_tags(con, batch, outcome.table)
+    step_of = np.array([*outcome.sources, None], dtype=object)  # the last one is for lines without a rule
+    by = {i: np.zeros(batch["line_count"], dtype=bool) for i in steps if i in chosen}
+    for t, kind in outcome.kind.items():
+        given = np.where(kind == NEW, step_of[outcome.rule[t]], None)
+        for i in by:
+            by[i] |= given == f"step:{i}"
+    return {"filled": outcome.count_lines()["new"], "steps": [{"name": steps[i], "lines": int(found.sum())} for i, found in by.items()]}
 
 
 def rerun(con, batch, overwrite=False):
